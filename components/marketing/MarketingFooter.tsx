@@ -21,6 +21,7 @@ import { CONTACT_EMAIL } from "@/lib/marketing/routes";
 const SITE_LINKS = [
   { href: "/scan", label: "Free AI scan" },
   { href: "/audit", label: "Free AI audit" },
+  { href: "/resources", label: "Free guides" },
   { href: "/fleet", label: "The fleet" },
   { href: "/work", label: "What we build" },
   { href: "/pricing", label: "Pricing" },

@@ -59,6 +59,7 @@ const pageFiles: Record<string, string> = {
   "/": "home", "/audit": "funnel/[funnel]", "/fleet": "fleet", "/work": "work",
   "/command-center": "funnel/[funnel]", "/pricing": "funnel/[funnel]", "/onboarding": "funnel/[funnel]", "/about": "about",
   "/contact": "contact", "/privacy": "privacy", "/terms": "terms", "/dmca": "dmca",
+  "/resources": "resources", "/resources/going-digital-ontario": "resources/going-digital-ontario",
 };
 for (const [path, dir] of Object.entries(pageFiles)) {
   const src = readFileSync(join(root, "app/(marketing)", dir, "page.tsx"), "utf8");
