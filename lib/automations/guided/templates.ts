@@ -280,9 +280,16 @@ const OPS_CHECK: GuidedTemplate = {
     ].join("\n"),
 };
 
+/**
+ * Reads the custom brief never offers. The work log is OASIS's own record and runs only in
+ * OASIS's own workspace (lib/os/desk/tools.ts deskToolAvailability); this menu is the same for
+ * every workspace, so offering it would put a box in front of every client that no run can use.
+ */
+const NOT_IN_THE_BRIEF: ReadonlySet<DeskToolName> = new Set<DeskToolName>(["work_log"]);
+
 /** A department's read tools, for the structured custom brief (a proposal is added only when drafts are the output). */
 export function readToolsFor(department: DepartmentKey): DeskToolName[] {
-  return (DEPARTMENT_PALETTES[department] ?? []).filter((t) => DESK_TOOLS[t].kind === "read");
+  return (DEPARTMENT_PALETTES[department] ?? []).filter((t) => DESK_TOOLS[t].kind === "read" && !NOT_IN_THE_BRIEF.has(t));
 }
 
 export const CUSTOM_TEMPLATE_ID = "custom";

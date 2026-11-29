@@ -79,11 +79,20 @@ export function telegramDeviceRunIdentity(
   };
 }
 
+/**
+ * The wrapper around CC's Telegram message. On 2026-11-27 "what has been done
+ * today?" was answered with OASIS's pipeline counts and October's past-due
+ * follow-ups: the day's work lives in the work log, and CC reads the answer on
+ * his phone, where Markdown arrives as literal asterisks (./api.ts sends plain
+ * text and also strips what slips through).
+ */
 export function telegramPrompt(text: string): string {
   return [
     "[CC sent this through the authenticated private OASIS Telegram chat.",
-    "Answer CC directly in concise plain text suitable for Telegram.",
-    "This turn must run only on the saved paired computer; no hosted API fallback is permitted.]",
+    "This turn must run only on the saved paired computer; no hosted API fallback is permitted.",
+    "When CC asks what was done, what's happening, what's next or what he needs to do, call work_log first and answer from it, Blyss first. Say what each commit did in plain words; never quote a hash or an id.",
+    "Mention the CRM pipeline, leads, follow-ups, tickets or meetings only when CC asks about them.",
+    "Write for a phone in plain text: a short first line, then sections split by one blank line, each under a short emoji label (✅ Done · ⏭ Next · 👉 Needs you). One short line per bullet, each starting with \"• \". No *, #, backticks or tables. About 15 lines unless he asks for more.]",
     "",
     text,
   ].join("\n");

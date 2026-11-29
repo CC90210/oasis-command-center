@@ -178,8 +178,13 @@ export function listMcpTools(s: McpSession): McpToolDescriptor[] {
 
 export type McpToolResult = { content: Array<{ type: "text"; text: string }>; isError: boolean };
 
-/** Results whose text comes from outside the workspace (a lead's mail, a client's ticket, an invite). */
+/**
+ * Results whose text comes from outside the workspace (a lead's mail, a client's
+ * ticket, an invite), or carries it: the work log's commit subjects and session
+ * notes can quote mail, pull requests and other tools' words.
+ */
 const OUTSIDE_TEXT: ReadonlySet<string> = new Set<DeskToolName>([
+  "work_log",
   "lead_timeline",
   "leads_search",
   "pipeline_summary",
@@ -201,6 +206,7 @@ const PLAIN: Record<string, string> = {
   only_your_own_department: "Only Chief of Staff can read another department.",
   department_not_open_to_you: "That department is not open to you.",
   routines_not_available_to_you: "Routines are available to owners and admins only.",
+  work_log_not_available_to_you: "The work log is not available to you.",
   company_money_not_available_to_you: "Company money is not available to you.",
   could_not_be_read: "That could not be read right now. Try again in a moment.",
   proposer_may_not_act: "Your role in this workspace cannot propose actions.",

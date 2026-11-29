@@ -56,6 +56,7 @@ import {
 import { AUTOMATION_DEPARTMENT_NUMBERS, DESK_TOOLS, deskPalette, type DeskTool, type DeskToolName } from "./catalog";
 import { followUpsFrom, leadLine, openLead, pipelineScope, readPipeline, searchLeads } from "./reads";
 import { deskDeliveryViewer } from "./state";
+import { loadWorkLog, workLogSummary } from "./work-log";
 
 export const RESULT_MAX_CHARS = 12_000;
 
@@ -116,6 +117,11 @@ export function deskToolAvailability(name: DeskToolName, viewer: OsViewer): Desk
       // Routines are the Operations page's data: its gate (owners and admins),
       // whichever department asks (Chief of Staff is open to members).
       return mayOpenOperations(viewer) ? { ok: true } : { ok: false, reason: "routines_not_available_to_you" };
+    case "work_log":
+      // OASIS's own record of Bravo's sessions (./work-log.ts), behind the same
+      // gate as routines. Only in OASIS's own workspace: the tool's description
+      // names CC and Bravo, and no other workspace keeps this log (./catalog.ts).
+      return viewer.oasis && mayOpenOperations(viewer) ? { ok: true } : { ok: false, reason: "work_log_not_available_to_you" };
     case "finance_get_metric":
       // The Finance page's own two locks (numbers.ts financeNumbers).
       return viewer.oasis && viewer.surface.capabilities.canSeeCompanyFinancials ? { ok: true } : { ok: false, reason: "company_money_not_available_to_you" };
@@ -297,6 +303,13 @@ async function run(name: DeskToolName, input: Record<string, unknown>, ctx: Desk
         routines: r.value.slice(0, 30).map((x) => ({ name: x.name, schedule: x.schedule, on: x.enabled, last_run_at: x.lastRunAt, last_result: x.lastRunStatus })),
       }, `${h.on} of ${h.total} on`);
     }
+    case "work_log": {
+      // The gate (OASIS's workspace, its owners and admins) was asked above
+      // (deskToolAvailability). A table that is missing or unreadable comes back
+      // as a note beside what could be read, never as a failure.
+      const log = await loadWorkLog(v.surface.tenantId, { window: input.window, project: input.project, nowMs, maxChars: RESULT_MAX_CHARS - 1_000 });
+      return result(name, log, workLogSummary(log));
+    }
     case "approvals_list": {
       // An owner or admin: what Needs you shows them. Anyone else: only the
       // drafts they proposed themselves (./proposals.ts).
@@ -397,9 +410,13 @@ export function deskToolset(ctx: DeskToolContext): InjectedToolset & { palette: 
   // A member who may not act (read_only) is never offered a proposal.
   const canAct = mayProposeFrom(ctx.viewer);
   // Routines only for someone the Operations page opens for (Chief of Staff
-  // lists them for owners and admins, not for members).
+  // lists them for owners and admins, not for members); the work log, also only
+  // in OASIS's own workspace (deskToolAvailability).
   const routines = mayOpenOperations(ctx.viewer);
-  const departmentPalette = deskPalette(ctx.dept.key, { planMode: ctx.planMode, canAct }).filter((t) => routines || t.name !== "routines_status");
+  const workLog = deskToolAvailability("work_log", ctx.viewer).ok;
+  const departmentPalette = deskPalette(ctx.dept.key, { planMode: ctx.planMode, canAct }).filter(
+    (t) => (routines || t.name !== "routines_status") && (workLog || t.name !== "work_log"),
+  );
   const allowed = new Set<string>(departmentPalette.map((t) => t.name));
   // An automation's allowlist narrows the department's palette; a proposal
   // needs the automation's proposal rules as well (fail closed without them).

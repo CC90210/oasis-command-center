@@ -21,7 +21,9 @@
  *
  * No agent persona name and no internal table or vendor name appears in a
  * label, a summary or a description: they reach the model, and the model's
- * words reach the client.
+ * words reach the client. One exception: work_log's description names CC and
+ * Bravo. That tool is OASIS's own record, and ./tools.ts offers it only in
+ * OASIS's own workspace (deskToolAvailability), so no client's model sees it.
  */
 
 import type { DepartmentKey } from "@/lib/os/types";
@@ -34,6 +36,7 @@ export type DeskToolName =
   | "tickets_list"
   | "projects_list"
   | "routines_status"
+  | "work_log"
   | "approvals_list"
   | "finance_get_metric"
   | "calendar_upcoming"
@@ -145,6 +148,26 @@ export const DESK_TOOLS: Readonly<Record<DeskToolName, DeskTool>> = {
     input_schema: OBJECT(),
     kind: "read",
   },
+  work_log: {
+    name: "work_log",
+    label: "Work log",
+    summary: "Read what got done, what's next and what waits for you, by day and project",
+    description:
+      "What got done, what's next and what waits on CC, from the work log: Bravo's sessions and commits, by day and project. Call this first for any 'what did we do / what's been done / where are we / what's next / what do I need to do' question.",
+    input_schema: OBJECT({
+      window: {
+        type: "string",
+        enum: ["today", "yesterday", "week"],
+        description: "Which Toronto days: today (default), yesterday, or week (today and the 6 days before).",
+      },
+      project: {
+        type: "string",
+        enum: ["blyss", "olivet", "fleet", "other"],
+        description: "Only this project. Optional; default every project, Blyss first.",
+      },
+    }),
+    kind: "read",
+  },
   approvals_list: {
     name: "approvals_list",
     label: "Approvals",
@@ -251,6 +274,7 @@ export const AUTOMATION_DEPARTMENT_NUMBERS: DeskTool = {
  */
 export const DEPARTMENT_PALETTES: Readonly<Record<DepartmentKey, readonly DeskToolName[]>> = {
   chief_of_staff: [
+    "work_log",
     "department_numbers",
     "approvals_list",
     "pipeline_summary",
