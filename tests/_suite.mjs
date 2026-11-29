@@ -340,6 +340,9 @@ const TESTS = [
   "tests/telegram-lane-fallback.test.ts",
   "tests/telegram-safe-cut.test.ts",
   "tests/oasis-telegram-webhook.test.ts",
+  // CC's Telegram replies are plain text on a phone: Markdown that slips through
+  // becomes plain lines, the same string every time (2026-11-29).
+  "tests/telegram-reply-format.test.ts",
   "tests/health-recovery-delivery.test.ts",
   "tests/extraction-queue-stalled.test.ts",
   "tests/rep-line-isolation.test.ts",

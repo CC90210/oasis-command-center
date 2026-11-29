@@ -725,6 +725,29 @@ async function main() {
     assert.equal(sends, 1, "permanent authorization refusal requires repair, not periodic retries or recovery sends");
     assert.equal((memory.states.get(healthAlertStateKey(WEBDEV_TENANT_ID, check.id)) as unknown as { delivery_status: string }).delivery_status, "permanent_failure");
   }
+  // A titled check (the automation observer's, 2026-11-29) pages under plain words and keeps
+  // its id on a later line; a check with no title pages exactly as before.
+  for (const title of ["Scheduled job results", undefined]) {
+    const memory = tenantIsolationDb();
+    let observed = 1;
+    const messages: string[] = [];
+    const check = { id: "automation.business_outcomes", title, severity: "critical" as const, lane: "operator" as const, rule: { kind: "must_be_zero" as const },
+      observe: async () => observed,
+      describe: (r: { observed: number }) => (r.observed ? "Lost run: Bravo — Hourly Cron Health Check at 20:00 UTC ended without an outcome." : "No lost or failed runs.") };
+    // The observer's own workspace (TENANT above is the retired one, which the runner skips).
+    const run = (minute: number) => runHealthChecks(WEBDEV_TENANT_ID, { nowMs: NOW + minute * 60_000, checks: [check], db: memory.db as never,
+      sendTelegramImpl: (async (message: string) => { messages.push(message); return { ok: true, delivery: "delivered" }; }) as never });
+    await run(0); await run(15);
+    observed = 0; await run(30); await run(45);
+    assert.equal(messages.length, 2, `${title ?? "untitled"}: one page and one recovery`);
+    if (title) {
+      assert.match(messages[0], /^🔴 <b>FAILING<\/b> — Scheduled job results\nLost run: Bravo — Hourly Cron Health Check at 20:00 UTC ended without an outcome\.\n<i>automation\.business_outcomes · next check in 15 min/);
+      assert.equal(messages[1], "🟢 <b>RECOVERED</b> — Scheduled job results\nNo lost or failed runs.\n<i>automation.business_outcomes</i>");
+    } else {
+      assert.match(messages[0], /^🔴 <b>FAILING<\/b> — automation\.business_outcomes\nLost run: .+\n<i>next check in 15 min/);
+      assert.equal(messages[1], "🟢 <b>RECOVERED</b> — automation.business_outcomes\nNo lost or failed runs.");
+    }
+  }
 }
 assert.match(
   DEPLOY_CHECKS_SRC,

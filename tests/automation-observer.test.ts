@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { observeAutomations, missedOccurrences, isObserverPagingTick, OBSERVER_PAGING_INTERVAL_MIN } from "../lib/health/automation-observer";
+import { observeAutomations, missedOccurrences, isObserverPagingTick, OBSERVER_PAGING_INTERVAL_MIN, AUTOMATION_CHECK_TITLES, AUTOMATION_OBSERVER_CHECK_IDS, businessOutcomesReason, observerChecks } from "../lib/health/automation-observer";
 import { CRON_TABLE } from "../workers/oasis-cc-cron/src/index";
 import { VPS_HEALTH_SERVICES } from "../lib/automations/vps-health";
 import { incidentWindow } from "../lib/health/incident-window";
@@ -41,6 +41,7 @@ async function outcomes() {
   const f = fixture();
   let result = await f.read();
   assert.ok([...result.values()].every((r) => r.observed === 0), JSON.stringify([...result.values()]));
+  assert.equal(result.get("business_outcomes")?.reason, "No lost or failed runs: every job's latest run finished with an outcome.");
   const drain = f.rows.integrations_health.find((r) => r.service === "vps.oasis-notification-drain")!;
   drain.last_ping_at = iso(3);
   assert.equal((await f.read()).get("worker_progress")?.observed, 1, "notification drain evidence expires after120seconds");
@@ -64,6 +65,10 @@ async function outcomes() {
   assert.equal(result.get("financial_handoff")?.observed, 1);
   assert.equal(result.get("notification_delivery")?.observed, 1);
   assert.equal(result.get("business_outcomes")?.observed, 2, "exit-zero delivered red digest still has failed business outcome");
+  // The page names the job, the time and what happens next. The stuck run's job has no definition row.
+  assert.equal(result.get("business_outcomes")?.reason,
+    "Lost run: a removed job (id stuck) at 11:55 UTC ended without an outcome. Its job no longer exists, so nothing will run it again. " +
+    "Failed run: Synthetic weekly at 12:00 UTC finished failed. It runs again on its schedule; if that run fails too, open its last result in Automations.");
   assert.equal(result.get("weekly_system_gate")?.observed, 1, "delivering a report cannot make RED green");
   // The real weekly digest: its COMPLETED verdict is weekly_system_gate's to page, not
   // business_outcomes' (one condition, one page). A digest that did not complete is the
@@ -115,6 +120,39 @@ async function outcomes() {
   result = await f.read();
   assert.equal(result.get("observation_sources")?.observed, null, "missing migration is explicitly unverified");
   assert.equal(result.get("notification_delivery")?.observed, 1, "another missing table cannot stop independent checks");
+  f.unavailable.add("automation_occurrences");
+  const unread = (await f.read()).get("business_outcomes");
+  assert.equal(unread?.observed, null);
+  assert.match(unread?.reason ?? "", /^Run outcomes could not be read/, "an unread table is not 'no lost runs'");
+}
+
+function plainWords() {
+  // The example the page should read like (2026-11-29), from a real job name.
+  const jobs = [
+    { id: "hourly", name: "Bravo — Hourly Cron Health Check", is_active: 1 },
+    { id: "digest", name: "Weekly Full-Truth Health Digest", is_active: 1 },
+    { id: "paused", name: "Paused sweep", is_active: 0 },
+  ];
+  assert.equal(businessOutcomesReason([{ job_id: "hourly", scheduled_at: "2026-11-28T20:00:00.000Z", state: "delivery_unknown" }], [], jobs),
+    "Lost run: Bravo — Hourly Cron Health Check at 20:00 UTC ended without an outcome. It runs again on its schedule; nothing to do unless it repeats.");
+  const many = ["a", "b", "c", "d", "e"].map((id, i) => ({ job_id: id, scheduled_at: `2026-11-28T0${i}:15:00Z`, state: "running" }));
+  assert.equal(businessOutcomesReason(many, [], ["a", "b", "c", "d", "e"].map((id) => ({ id, name: id === "a" ? "Inbox sweep" : "", is_active: 1 }))),
+    "Lost runs: Inbox sweep at 00:15 UTC; job b at 01:15 UTC; job c at 02:15 UTC and 2 more ended without an outcome. Each runs again on its schedule; nothing to do unless it repeats.");
+  // Only an active job runs again by itself: a switched-off or removed one is said to be.
+  assert.equal(businessOutcomesReason([{ job_id: "paused", scheduled_at: "2026-11-28T09:00:00Z", state: "delivery_unknown" }, { job_id: "0f9e8d7c-6b5a-4f3e-9d2c-1b0a99887766", scheduled_at: "2026-11-28T10:00:00Z", state: "running" }], [], jobs),
+    "Lost run: Paused sweep at 09:00 UTC ended without an outcome. It is switched off, so nothing runs it again and this stays open until it is turned back on. " +
+    "Lost run: a removed job (id 0f9e8d7c) at 10:00 UTC ended without an outcome. Its job no longer exists, so nothing will run it again.");
+  const failed = (result: unknown, state = "completed") => businessOutcomesReason([], [{ job_id: "digest", scheduled_at: "nope", state, result_json: typeof result === "string" ? result : JSON.stringify(result) }], jobs);
+  assert.match(failed({ business_status: "partial" }), /^Failed run: Weekly Full-Truth Health Digest finished only in part\./, "an unreadable time is left out, not printed");
+  assert.match(failed({ business_status: "checked", failed_count: 2 }), /finished with 2 failed item\(s\)\./);
+  assert.match(failed({ status: "unknown" }), /finished without a verified result\./);
+  assert.match(failed("{not json"), /finished without a readable result\./);
+  assert.match(failed({}, "failed"), /Digest failed\. It runs again on its schedule; if that run fails too, open its last result in Automations\.$/);
+  // Every observer check pages under a plain title; the runner keeps the id on a later line.
+  for (const id of AUTOMATION_OBSERVER_CHECK_IDS) assert.ok(AUTOMATION_CHECK_TITLES[id]?.trim(), `${id} has no plain title`);
+  assert.equal(Object.keys(AUTOMATION_CHECK_TITLES).length, AUTOMATION_OBSERVER_CHECK_IDS.length, "a title for a check that does not exist");
+  const checks = observerChecks([{ id: "automation.business_outcomes", observed: 1, reason: "x" }, { id: "automation.independent_observer_delivery", observed: 0, reason: "y" }]);
+  assert.deepEqual(checks.map((c) => c.title), ["Scheduled job results", "Backup outage alerts"]);
 }
 
 async function independent() {
@@ -195,5 +233,5 @@ function paging() {
   assert.equal(isObserverPagingTick(NaN), false, "an unparseable tick never pages");
 }
 
-async function main() { paging(); await outcomes(); await independent(); console.log("automation-observer: OK (quarter-hour paging, scoped outcome evidence, disabled gates, outage isolation, independent durable delivery)"); }
+async function main() { paging(); await outcomes(); plainWords(); await independent(); console.log("automation-observer: OK (quarter-hour paging, scoped outcome evidence, plain-words pages, disabled gates, outage isolation, independent durable delivery)"); }
 main().catch((error) => { console.error(error); process.exit(1); });

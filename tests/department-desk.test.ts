@@ -714,6 +714,60 @@ async function main() {
     assert.equal(JSON.parse(r.content).error, "routines_not_available_to_you");
   });
 
+  console.log("The work log is OASIS's own");
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  const oasisCc = { ...(viewerFor(OASIS, "oasis-ai-cc", "founder", OWNER, "OASIS") as any), oasis: true };
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  const oasisMember = { ...(viewerFor(OASIS, "oasis-ai-cc", "sales", REP, "OASIS") as any), oasis: true };
+  await check("Chief of Staff offers the work log first, to OASIS's owners and admins only; a client's Chief of Staff never hears of it", async () => {
+    assert.equal(catalog.DEPARTMENT_PALETTES.chief_of_staff[0], "work_log");
+    const oasis = deskToolset({ viewer: oasisCc, dept: dept("chief_of_staff"), agentSlug: "cos" });
+    assert.equal(oasis.tools[0].name, "work_log", "first, so 'what got done' is answered from it");
+    for (const v of [acmeOwner, acmeRep, oasisMember]) {
+      const t = deskToolset({ viewer: v, dept: dept("chief_of_staff"), agentSlug: "cos" });
+      assert.ok(!t.tools.some((x) => x.name === "work_log"), `${v.surface.tenantId}/${v.surface.persona}`);
+      assert.match((await t.execute("work_log", {})).content, /tool_not_in_this_department/);
+    }
+    // The client's prompt carries no word of it: its description names CC and Bravo.
+    const clientBlock = renderDepartmentState(await loadDepartmentState(acmeOwner, dept("chief_of_staff")), {
+      on: true,
+      tools: deskToolset({ viewer: acmeOwner, dept: dept("chief_of_staff"), agentSlug: "cos" }).palette,
+    });
+    assert.doesNotMatch(clientBlock, /Work log|\bbravo\b/i);
+    assert.doesNotMatch(clientBlock, /\bCC\b/);
+    // Anti-vacuity: OASIS's own prompt does list it.
+    const oasisBlock = renderDepartmentState(await loadDepartmentState(oasisCc, dept("chief_of_staff")), { on: true, tools: oasis.palette });
+    assert.match(oasisBlock, /\n- Work log: Read what got done/);
+    // Nor does the automation brief, whose menu is the same for every workspace.
+    const { readToolsFor } = await import("../lib/automations/guided/templates");
+    assert.ok(!readToolsFor("chief_of_staff").includes("work_log"));
+  });
+  await check("the work log reads this workspace's day only, whatever tenant the model writes, and a missing table is a note", async () => {
+    const t = deskToolset({ viewer: oasisCc, dept: dept("chief_of_staff"), agentSlug: "cos" });
+    const before = await t.execute("work_log", {});
+    assert.equal(before.is_error, false, before.content);
+    assert.match(JSON.parse(before.content).notes.join(" "), /not set up/);
+    await db.executeMultiple(`
+      CREATE TABLE work_log (id TEXT PRIMARY KEY, tenant_id TEXT NOT NULL, day TEXT NOT NULL, project TEXT NOT NULL, kind TEXT NOT NULL,
+        title TEXT NOT NULL, detail TEXT, status TEXT NOT NULL DEFAULT 'open', source TEXT NOT NULL, created_at TEXT NOT NULL, resolved_at TEXT);
+    `);
+    await db.executeMultiple(readFileSync(join(process.cwd(), "database/turso/bravo__254_notification_log.sql"), "utf8"));
+    const today = new Intl.DateTimeFormat("en-CA", { timeZone: "America/Toronto", year: "numeric", month: "2-digit", day: "2-digit" }).format(new Date());
+    const at = new Date().toISOString();
+    await db.batch([
+      { sql: "INSERT INTO work_log (id,tenant_id,day,project,kind,title,status,source,created_at) VALUES ('w1',?,?,'blyss','done','Popups preview on a phone','open','session:x',?)", args: [OASIS, today, at] },
+      { sql: "INSERT INTO work_log (id,tenant_id,day,project,kind,title,status,source,created_at) VALUES ('w2',?,?,'blyss','done','Zeta secret work','open','session:x',?)", args: [ZETA, today, at] },
+      { sql: "INSERT INTO notification_log (id,tenant_id,agent,category,title,body,delivered,source,created_at) VALUES ('n1',?,'bravo','system','Bravo update, Spark captions','Pop captions are the default.',1,'pc:state_sync.py',?)", args: [OASIS, at] },
+    ], "write");
+    const r = await t.execute("work_log", { window: "today", tenant_id: ZETA, tenantId: ZETA });
+    assert.equal(r.is_error, false, r.content);
+    const body = JSON.parse(r.content);
+    assert.deepEqual(body.projects.map((g: { project: string; done?: Array<{ title: string }> }) => [g.project, g.done?.map((d) => d.title)]), [["Blyss", ["Popups preview on a phone"]]]);
+    assert.deepEqual(body.session_updates.map((u: { topic: string }) => u.topic), ["Spark captions"]);
+    assert.doesNotMatch(r.content, /Zeta secret/);
+    assert.equal(r.summary, "Work log: today, 1 item, 1 update");
+  });
+
   console.log("Automations: what a run may use");
   const tools = await import("../lib/os/desk/tools");
   await check("the 'only' allowlist narrows the palette, and execute() refuses an excluded tool even when the department has it", async () => {
@@ -785,7 +839,7 @@ async function main() {
     // The chat keeps its reach, and says so.
     assert.match(chat.tools.find((x) => x.name === "department_numbers")!.description, /another department's page/);
   });
-  await check("deskToolAvailability is the predicate run() enforces: finance, tickets and routines agree for every viewer", async () => {
+  await check("deskToolAvailability is the predicate run() enforces: finance, tickets, routines and the work log agree for every viewer", async () => {
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     const oasisOwner = { ...(viewerFor(OASIS, "oasis-ai-cc", "founder", OWNER, "OASIS") as any), oasis: true };
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -795,8 +849,9 @@ async function main() {
       ["finance_get_metric", "finance"],
       ["tickets_list", "client_success"],
       ["routines_status", "operations"],
+      ["work_log", "chief_of_staff"],
     ];
-    const reasons = new Set(["company_money_not_available_to_you", "no_access_to_tickets", "routines_not_available_to_you", "tool_not_in_this_department"]);
+    const reasons = new Set(["company_money_not_available_to_you", "no_access_to_tickets", "routines_not_available_to_you", "work_log_not_available_to_you", "tool_not_in_this_department"]);
     const seen: Record<string, Set<boolean>> = {};
     for (const [tool, d] of cases) {
       for (const [who, v] of Object.entries(viewers)) {
