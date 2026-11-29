@@ -109,6 +109,12 @@ export type ScorePillar = {
   /** Share of the total, in hundredths (the five sum to 100). */
   weight: number;
   detail: string;
+  /**
+   * Half or more of the pillar's points could not be read from outside, so its score is over the part
+   * that could: the page shows it as partial, never as a plain 100 (blyssofficial.com, 2026-11-28).
+   * Absent on scores stored before it existed.
+   */
+  partial?: boolean;
 };
 
 export type ScanFix = {

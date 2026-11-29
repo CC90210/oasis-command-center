@@ -8,11 +8,15 @@ import type { ScanView } from "@/lib/site-scan/types";
  * Follow one scan live: GET /api/scan/:id/stream (lib/site-scan/stream.ts). Opening it is also
  * what starts the scan's read (the first stream claims Tier 0). EventSource resumes on its own
  * after each window with Last-Event-ID; lines are de-duplicated by id. A browser without
- * EventSource, or a stream that keeps failing, falls back to polling GET /api/scan/:id.
+ * EventSource, or a stream that keeps failing, falls back to polling GET /api/scan/:id?after=<id>,
+ * which carries the feed's new lines too: the polled page keeps its live feed instead of freezing
+ * on the last streamed line (the old fallback read the report only).
  */
 
 const POLL_MS = 2_000;
 const MAX_STREAM_FAILURES = 3;
+/** The route's page size (app/api/scan/[id]/route.ts): a full page means more are waiting. */
+const POLL_EVENTS_PAGE = 200;
 
 export type ScanStream = {
   scan: ScanView | null;
@@ -52,9 +56,11 @@ export function useScanStream(scanId: string | null): ScanStream {
     let es: EventSource | null = null;
 
     const seen = new Set<number>();
+    let lastId = 0;
     const addEvent = (ev: ScanEvent) => {
       if (seen.has(ev.id)) return;
       seen.add(ev.id);
+      lastId = Math.max(lastId, ev.id);
       setEvents((prev) => [...prev, ev]);
     };
     const takeScan = (next: ScanView, final: boolean) => {
@@ -78,9 +84,9 @@ export function useScanStream(scanId: string | null): ScanStream {
       if (polling || !alive) return;
       polling = true;
       try {
-        const res = await fetch(`/api/scan/${encodeURIComponent(scanId)}`, { cache: "no-store" }).catch(() => null);
+        const res = await fetch(`/api/scan/${encodeURIComponent(scanId)}?after=${lastId}`, { cache: "no-store" }).catch(() => null);
         if (!alive) return;
-        const data = (res ? await res.json().catch(() => null) : null) as { ok?: boolean; scan?: ScanView; error?: string } | null;
+        const data = (res ? await res.json().catch(() => null) : null) as { ok?: boolean; scan?: ScanView; events?: ScanEvent[]; error?: string } | null;
         // The visitor may have moved to another scan while the body was read: drop a stale answer.
         if (!alive) return;
         if (data?.error === "not_found") {
@@ -96,8 +102,12 @@ export function useScanStream(scanId: string | null): ScanStream {
         }
         misses = 0;
         setError(null);
+        const fresh = Array.isArray(data.events) ? data.events : [];
+        for (const ev of fresh) addEvent(ev);
         takeScan(data.scan, false);
-        if (!over(data.scan)) schedule(POLL_MS);
+        // A full page of lines means more are waiting: read on at once, even past the scan's end.
+        if (fresh.length >= POLL_EVENTS_PAGE) schedule(0);
+        else if (!over(data.scan)) schedule(POLL_MS);
       } finally {
         polling = false;
       }

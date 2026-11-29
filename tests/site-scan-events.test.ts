@@ -12,7 +12,7 @@ import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createClient, type Client } from "@libsql/client";
-import { appendEvents, cleanEvent, EventSink, listEvents, MAX_EVENTS_PER_SCAN, MAX_EVENT_TEXT } from "../lib/site-scan/events";
+import { announceReportReady, appendEvents, cleanEvent, EventSink, listEvents, MAX_EVENTS_PER_SCAN, MAX_EVENT_TEXT } from "../lib/site-scan/events";
 import { checkLines, pageLine, planLine, scoreLines, shortTitle, signalLines, speedLine } from "../lib/site-scan/live";
 import { runTier0Live } from "../lib/site-scan/run";
 import { claimTier0, getScan, insertScan, purgeExpiredScans, setStatus } from "../lib/site-scan/store";
@@ -68,6 +68,20 @@ async function main() {
     assert.equal(await appendEvents(db, { tenantId: TENANT, scanId: "other-scan", source: "worker", events: many }), MAX_EVENTS_PER_SCAN, "one scan's feed stops at the cap");
     const firstTen = await listEvents(db, { tenantId: TENANT, scanId: "other-scan", afterId: 0, limit: 10 });
     assert.deepEqual(firstTen.map((e) => e.text), Array.from({ length: 10 }, (_, i) => `line ${i}`));
+
+    // ── The report-ready line (completeSiteScanEnrich): a finished feed ends on the report, not on the
+    // runner's last picture (live 2026-11-28). Best effort: a failed write never throws. ──
+    await announceReportReady(db, { tenantId: TENANT, scanId: "ready-scan", now: t0 });
+    const ready = await listEvents(db, { tenantId: TENANT, scanId: "ready-scan", afterId: 0 });
+    assert.deepEqual(ready.map((e) => [e.kind, e.text, e.source]), [["done", "Report ready", "worker"]]);
+    await announceReportReady(db, { tenantId: TENANT, scanId: "", now: t0 });
+    const quietError = console.error;
+    console.error = () => undefined;
+    try {
+      await announceReportReady({ batch: async () => { throw new Error("db down"); } } as unknown as Client, { tenantId: TENANT, scanId: "x", now: t0 });
+    } finally {
+      console.error = quietError;
+    }
     const next = await listEvents(db, { tenantId: TENANT, scanId: "other-scan", afterId: firstTen[9].id, limit: 2 });
     assert.deepEqual(next.map((e) => e.text), ["line 10", "line 11"], "a cursor resumes after the last id seen");
     assert.equal((await listEvents(db, { tenantId: "someone-else", scanId: "other-scan", afterId: 0 })).length, 0);

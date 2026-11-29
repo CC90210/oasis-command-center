@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
-import { ArrowRight, Loader2 } from "lucide-react";
+import { ArrowRight, Check, Loader2 } from "lucide-react";
 import { CTA_PRIMARY } from "@/components/marketing/Cta";
 import { HoneypotField } from "@/components/forms/HoneypotField";
 import { trapValue } from "@/lib/forms/honeypot";
@@ -155,22 +155,21 @@ export function ScanApp({ initialScanId, consentIdentity, bookingUrl, proof, cla
   return (
     <div ref={workspaceRef} className="mx-auto w-full max-w-6xl scroll-mt-24">
       {/* Above the workspace, where the visitor is looking, with the way out right under it. */}
-      {error ? <p role="alert" className="mb-4 border border-status-warm/40 bg-ops-panel p-4 text-[14px] text-status-warm">{error}</p> : null}
+      {error ? <p role="alert" className="mb-4 rounded-xl bg-status-warm/[0.07] p-4 text-[14px] text-status-warm ring-1 ring-status-warm/30">{error}</p> : null}
       <LiveWorkspace scan={scan} events={live.events} finished={live.finished} wasFinished={live.wasFinished} stopped={live.gone} />
-      <button type="button" onClick={reset} className="mt-4 text-[13px] text-fg-dim underline decoration-ops-edge underline-offset-4 hover:text-fg">
+      <button type="button" onClick={reset} className="mt-4 text-[13.5px] text-fg-dim underline decoration-ops-edge underline-offset-4 hover:text-fg">
         Scan a different site
       </button>
-      <div className="mt-8 min-w-0">
+      <div className="mt-10 min-w-0">
         {scan ? <ScanReport scan={scan} /> : null}
         {scan && scan.facts && !scan.error ? (
-          <section id="claim" className="mt-12 scroll-mt-24 border border-ops-edge bg-ops-panel/90 p-6 sm:p-8">
+          <section id="claim" className="mt-10 scroll-mt-24 rounded-2xl bg-ops-panel/70 p-6 ring-1 ring-signal/25 sm:p-10">
             {claimed ? (
               <ClaimedPanel bookingUrl={bookingUrl} />
             ) : claimKey ? (
               <>
-                <p className="font-data text-[10px] uppercase tracking-[0.24em] text-signal">Keep this report</p>
-                <h2 className="mt-3 font-display text-2xl font-semibold text-fg">{claimHeading(scan.score?.fixes.length ?? 0)}</h2>
-                <p className="mt-2 text-[15px] leading-relaxed text-fg-muted">
+                <h2 className="font-display text-[24px] font-semibold tracking-[-0.015em] text-fg sm:text-[28px]">{claimHeading(scan.score?.fixes.length ?? 0)}</h2>
+                <p className="mt-3 max-w-[64ch] text-[16px] leading-[1.65] text-fg-muted">
                   Send this report to the OASIS team and it becomes a live audit in our Command Center. A founder reads it, prices the fixes, and emails you; book a call if you want one. No obligation.
                 </p>
                 <div className="mt-6">
@@ -179,9 +178,8 @@ export function ScanApp({ initialScanId, consentIdentity, bookingUrl, proof, cla
               </>
             ) : (
               <>
-                <p className="font-data text-[10px] uppercase tracking-[0.24em] text-signal">Your own business?</p>
-                <h2 className="mt-3 font-display text-2xl font-semibold text-fg">Run the free scan on your site.</h2>
-                <p className="mt-2 text-[15px] leading-relaxed text-fg-muted">This is a shared report. A report can be sent to the OASIS team from the browser that ran it.</p>
+                <h2 className="font-display text-[24px] font-semibold tracking-[-0.015em] text-fg sm:text-[28px]">Run the free scan on your own site.</h2>
+                <p className="mt-3 max-w-[64ch] text-[16px] leading-[1.65] text-fg-muted">This is a shared report. A report can be sent to the OASIS team from the browser that ran it.</p>
                 <button type="button" onClick={reset} className={`${CTA_PRIMARY} mt-6`}>
                   Scan my business <ArrowRight className="h-4 w-4" aria-hidden="true" />
                 </button>
@@ -197,9 +195,13 @@ export function ScanApp({ initialScanId, consentIdentity, bookingUrl, proof, cla
 function ClaimedPanel({ bookingUrl }: { bookingUrl: string | null }) {
   return (
     <div>
-      <p className="font-data text-[10px] uppercase tracking-[0.24em] text-status-engaged">Saved</p>
-      <h2 className="mt-3 font-display text-2xl font-semibold text-fg">Your report is in the audit queue.</h2>
-      <p className="mt-2 text-[15px] leading-relaxed text-fg-muted">
+      <h2 className="flex items-center gap-3 font-display text-[24px] font-semibold tracking-[-0.015em] text-fg sm:text-[28px]">
+        <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-status-engaged text-ops-void" aria-hidden="true">
+          <Check className="h-4 w-4" strokeWidth={3} />
+        </span>
+        Your report is in the audit queue.
+      </h2>
+      <p className="mt-3 max-w-[64ch] text-[16px] leading-[1.65] text-fg-muted">
         A founder reads every one. You will get the priced fixes by email; the fastest way to the fixes themselves is a short call.
       </p>
       {bookingUrl ? (

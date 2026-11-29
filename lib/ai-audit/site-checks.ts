@@ -541,13 +541,46 @@ function fromCodePoint(n: number): string {
 }
 
 /**
+ * Named entities that titles and short text use in practice. Shopify writes "Contact &ndash; blyss"
+ * (live scan 2026-11-28, shown raw in the feed and the browser frame); French-Canadian sites write
+ * "Caf&eacute;". The characters are plain string literals, which the build escapes (only regex
+ * literals and tagged templates must avoid them: tests/worker-source-one-byte). Each lowercase
+ * letter's capital is derived below ("Eacute").
+ */
+const NAMED_ENTITIES: Readonly<Record<string, string>> = (() => {
+  const marks: Record<string, string> = {
+    ndash: "–", mdash: "—", hellip: "…", lsquo: "‘", rsquo: "’", sbquo: "‚",
+    ldquo: "“", rdquo: "”", bdquo: "„", laquo: "«", raquo: "»", lsaquo: "‹",
+    rsaquo: "›", middot: "·", bull: "•", trade: "™", reg: "®", copy: "©",
+    deg: "°", times: "×", euro: "€", pound: "£", cent: "¢", yen: "¥",
+    sect: "§", dagger: "†", prime: "′", ensp: " ", emsp: " ", thinsp: " ", shy: "",
+    zwj: "", zwnj: "", iexcl: "¡", iquest: "¿", ordm: "º", ordf: "ª",
+  };
+  const letters: Record<string, string> = {
+    agrave: "à", aacute: "á", acirc: "â", atilde: "ã", auml: "ä", aring: "å",
+    aelig: "æ", ccedil: "ç", egrave: "è", eacute: "é", ecirc: "ê", euml: "ë",
+    igrave: "ì", iacute: "í", icirc: "î", iuml: "ï", ntilde: "ñ", ograve: "ò",
+    oacute: "ó", ocirc: "ô", otilde: "õ", ouml: "ö", oslash: "ø", ugrave: "ù",
+    uacute: "ú", ucirc: "û", uuml: "ü", yacute: "ý", yuml: "ÿ", oelig: "œ",
+  };
+  const out: Record<string, string> = { ...marks, szlig: "ß" };
+  for (const [name, ch] of Object.entries(letters)) {
+    out[name] = ch;
+    out[name[0].toUpperCase() + name.slice(1)] = ch.toUpperCase();
+  }
+  return out;
+})();
+
+/**
  * Entities in a short piece of text (a title, an attribute), numeric ones included: Squarespace
  * writes "Harper&#39;s" and "&#124;". `&amp;` last, so "&amp;#124;" reads as the text "&#124;".
+ * An unknown name is left as written.
  */
 export function decodeEntities(s: string): string {
   return s
     .replace(/&#(\d{1,7});/g, (_, d: string) => fromCodePoint(Number(d)))
     .replace(/&#x([0-9a-f]{1,6});/gi, (_, h: string) => fromCodePoint(parseInt(h, 16)))
+    .replace(/&([A-Za-z][A-Za-z0-9]{1,7});/g, (whole, name: string) => NAMED_ENTITIES[name] ?? whole)
     .replace(/&quot;/g, '"')
     .replace(/&apos;/g, "'")
     .replace(/&nbsp;/g, " ")
@@ -971,12 +1004,21 @@ export function runSiteChecks(input: {
   return checks;
 }
 
+/**
+ * A policy or legal page is never a buyer's next page. "terms-of-service" matched "service" and
+ * was read as the services page (blyssofficial.com, 2026-11-28): its H1 became the business's
+ * headline and the state consumer-affairs phone number in its fine print became the business's
+ * phone. Narrow on purpose: a law firm's "/legal-services" and an accountant's "/tax-returns" stay.
+ */
+export const LEGAL_PAGE = /\b(?:terms(?:[-_ ](?:of|and)[-_ ][a-z]+)?|privacy|(?:refund|return|shipping|cookie)s?[-_ ]polic(?:y|ies)|policies|disclaimer|cookies|gdpr|ccpa|imprint|impressum|legal[-_ ](?:notice|information))\b/i;
+
 /** Links worth reading after the home page: contact, booking, services, pricing, about, FAQ. At most `max`, one per kind first, each with the kind it was chosen as. */
 export function pagesToRead(home: PageSnapshot, sameSite: (u: URL) => boolean, max = 8): LinkedPage[] {
   const kinds: ReadonlyArray<readonly [PageKind, RegExp]> = [
     ["contact", /contact|get-in-touch|reach-us/i],
     ["booking", /book|booking|appointment|schedule|reserve|reservation/i],
-    ["services", /service|what-we-do|treatments|menu|offerings/i],
+    // A shop's catalogue is its services page: what it sells, in its own words.
+    ["services", /service|what-we-do|treatments|menu|offerings|\/collections?(?:\/|$)|\bshop\b|catalog/i],
     ["pricing", /pric|rates|fees|packages|plans|quote|estimate/i],
     ["about", /about|team|our-story|who-we-are/i],
     ["faq", /faq|questions/i],
@@ -1000,6 +1042,7 @@ export function pagesToRead(home: PageSnapshot, sameSite: (u: URL) => boolean, m
     if (key.length > MAX_URL_CHARS) continue;
     if (seen.has(key)) continue;
     const text = `${u.pathname} ${link.text}`;
+    if (LEGAL_PAGE.test(text)) continue;
     const kind = kinds.find(([, re]) => re.test(text));
     if (!kind) continue;
     seen.add(key);

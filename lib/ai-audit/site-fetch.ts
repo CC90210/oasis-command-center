@@ -51,6 +51,14 @@ import {
 } from "@/lib/ai-audit/site-checks";
 
 export const MAX_PAGE_BYTES = 600_000;
+/**
+ * CSS is most of many pages' weight and no check reads it: Shopify themes inline hundreds of KB of
+ * <style> before the first word (blyssofficial.com, 2026-11-28: the read stopped at 600 KB inside the
+ * theme, so tap-to-call, the contact form, booking and social links could only be "not known"). An
+ * HTML page is read with each <style> block emptied, so MAX_PAGE_BYTES of text buys page content, and
+ * RAW_PAGE_BYTES bounds what is downloaded. `bytes` stays what came over the wire (the page-size check).
+ */
+export const RAW_PAGE_BYTES = 1_500_000;
 export const PAGE_TIMEOUT_MS = 8_000;
 export const TOTAL_BUDGET_MS = 25_000;
 export const MAX_REDIRECTS = 5;
@@ -115,24 +123,48 @@ export type SiteReport = {
 
 type Read = { ok: true; page: PageSnapshot } | { ok: false; error: string; finalUrl: string | null; status: number | null };
 
-async function readBody(res: Response, maxBytes: number): Promise<{ text: string; bytes: number; truncated: boolean }> {
+const STYLE_BLOCK = /(<style\b[^>]*>)[\s\S]*?(<\/style\s*>)/gi;
+
+/**
+ * The page with every <style> block emptied (the tags stay, so the markup's shape is unchanged). A
+ * <style> the read cut off before it closed runs to the end of what was read, so it is cut there.
+ * One pass and two index scans: a page with hundreds of style tags stays linear.
+ */
+export function withoutStyles(html: string): string {
+  const slim = html.replace(STYLE_BLOCK, "$1$2");
+  const lower = asciiLower(slim);
+  const open = lower.lastIndexOf("<style");
+  if (open < 0 || lower.indexOf("</style", open) >= 0) return slim;
+  const end = slim.indexOf(">", open);
+  return end < 0 ? slim.slice(0, open) : slim.slice(0, end + 1);
+}
+
+async function readBody(res: Response, maxBytes: number, opts: { html?: boolean } = {}): Promise<{ text: string; bytes: number; truncated: boolean }> {
   const reader = res.body?.getReader();
   if (!reader) return { text: "", bytes: 0, truncated: false };
+  const cap = opts.html ? Math.max(maxBytes, RAW_PAGE_BYTES) : maxBytes;
   const chunks: Uint8Array[] = [];
   let bytes = 0;
   let truncated = false;
-  for (;;) {
-    const { done, value } = await reader.read();
-    if (done) break;
-    if (bytes + value.byteLength > maxBytes) {
-      chunks.push(value.slice(0, maxBytes - bytes));
-      bytes = maxBytes;
-      truncated = true;
-      await reader.cancel().catch(() => undefined);
-      break;
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (bytes + value.byteLength > cap) {
+        chunks.push(value.slice(0, cap - bytes));
+        bytes = cap;
+        truncated = true;
+        await reader.cancel().catch(() => undefined);
+        break;
+      }
+      chunks.push(value);
+      bytes += value.byteLength;
     }
-    chunks.push(value);
-    bytes += value.byteLength;
+  } catch (err) {
+    // A page slow past the old window is read as far as it got: what arrived before the stop is
+    // at least what the 600 KB read used to keep, and a slow tail must not cost the whole page.
+    if (!opts.html || bytes < maxBytes) throw err;
+    truncated = true;
   }
   const all = new Uint8Array(bytes);
   let off = 0;
@@ -140,7 +172,10 @@ async function readBody(res: Response, maxBytes: number): Promise<{ text: string
     all.set(c, off);
     off += c.byteLength;
   }
-  return { text: new TextDecoder("utf-8", { fatal: false }).decode(all), bytes, truncated };
+  const text = new TextDecoder("utf-8", { fatal: false }).decode(all);
+  if (!opts.html) return { text, bytes, truncated };
+  const slim = withoutStyles(text);
+  return slim.length > maxBytes ? { text: slim.slice(0, maxBytes), bytes, truncated: true } : { text: slim, bytes, truncated };
 }
 
 /**
@@ -196,7 +231,7 @@ export async function readPage(
         await res.body?.cancel().catch(() => undefined);
         return { ok: false, error: "not_a_web_page", finalUrl: u.toString(), status: res.status };
       }
-      const body = await readBody(res, MAX_PAGE_BYTES);
+      const body = await readBody(res, MAX_PAGE_BYTES, { html: opts.accept === "html" });
       return {
         ok: true,
         page: { url, finalUrl: u.toString(), status: res.status, contentType, html: body.text, bytes: body.bytes, ms: deps.clock() - started, truncated: body.truncated },

@@ -95,7 +95,7 @@ import {
   type SystemRunnerToolKey,
 } from "@/lib/tools/registry";
 import { authenticateToolsRequest, toolsJson, toolsRefuse, type ToolsProducer } from "@/lib/tools/runner-auth";
-import { appendEvents, cleanEvent, eventsTableMissing } from "@/lib/site-scan/events";
+import { announceReportReady, appendEvents, cleanEvent, eventsTableMissing } from "@/lib/site-scan/events";
 import { ENRICH_TOOL_KEY, scanWorkPending } from "@/lib/site-scan/store";
 import { decodeScreenshot, MAX_SCREENSHOT_BYTES, MAX_SHOT_BYTES, MAX_SHOTS, parseShotRef, saveScreenshot, saveShot, screenshotPath, shotPath, shotsTableMissing } from "@/lib/site-scan/screenshot";
 import { parsePdfReport, storePdf, type PdfStorage } from "@/lib/ai-audit/pdf";
@@ -960,6 +960,8 @@ async function completeSiteScanEnrich(ref: LeaseRef, b: Record<string, unknown>,
     completed = (await deps.db.execute(complete(false))).rowsAffected;
   }
   if (completed !== 1) return systemRepeatOrLost(deps.db, ref, "site_scan_enrich");
+  // The live page's feed ends on the report, not on the runner's last picture.
+  if (applied && typeof job.input.scan_id === "string") await announceReportReady(deps.db, { tenantId: job.tenantId, scanId: job.input.scan_id, now: deps.now });
   return toolsJson(200, { ok: true, duplicate: false, applied });
 }
 

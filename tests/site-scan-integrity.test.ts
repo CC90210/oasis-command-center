@@ -12,7 +12,7 @@ import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createClient } from "@libsql/client";
-import { scoreFacts } from "../lib/site-scan/score";
+import { PARTIAL_DETAIL, scoreFacts } from "../lib/site-scan/score";
 import { baseNarrative } from "../lib/site-scan/narrative";
 import { claimKeyFor } from "../lib/site-scan/claim";
 import { formLinkMacMatches } from "../lib/form-links";
@@ -61,6 +61,14 @@ function scoring() {
   assert.equal(conversion.score, 57);
   // 20 points over 70 readable, at 30% weight: 20 x 30 / 70 = 8.6, shown as 9 (was 6 on the raw scale).
   assert.equal(s.fixes.find((f) => f.key === "contact_form")?.impact, 9, "a fix is worth the move on the displayed scale");
+  assert.equal(conversion.partial, undefined, "a pillar mostly read is not partial");
+
+  // Half of a pillar unreadable and nothing found missing: a partial score the page shows as such,
+  // never a plain 100 beside "unreadable" (blyssofficial.com, 2026-11-28).
+  const half = scoreFacts(facts({}, [check("click_to_call", "yes"), check("contact_form", "unknown"), check("online_booking", "unknown"), check("live_chat", "yes")])).pillars.find((p) => p.key === "conversion")!;
+  assert.equal(half.score, 100);
+  assert.equal(half.partial, true);
+  assert.equal(half.detail, PARTIAL_DETAIL);
 
   // An unread site has no score at all, not 0/100, and the narrative says so.
   const unread = facts({ site: { unread: "no_answer", pages_read: 0, notes: [], https_served: false, response_ms: null, html_kb: null }, signals: null }, []);

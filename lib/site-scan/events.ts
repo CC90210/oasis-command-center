@@ -126,6 +126,22 @@ export async function listEvents(db: Client, input: { tenantId: string; scanId: 
   }
 }
 
+/**
+ * The feed's last line once the runner's report is stored. Without it a finished scan's feed ended
+ * on whatever the runner said last (a picture of a product page, live scan 2026-11-28) and the
+ * page read as having stopped. After the report's own commit, best effort: never throws.
+ */
+export async function announceReportReady(db: Client, input: { tenantId: string; scanId: string; now: Date }): Promise<void> {
+  const line = cleanEvent({ kind: "done", text: "Report ready", at: input.now.toISOString() });
+  if (!input.scanId || !line) return;
+  try {
+    await appendEvents(db, { tenantId: input.tenantId, scanId: input.scanId, source: "worker", events: [line] });
+  } catch (err) {
+    if (eventsTableMissing(err)) return;
+    console.error("[site-scan.events] the report-ready line was not written", { scanId: input.scanId, error: err instanceof Error ? err.message : String(err) });
+  }
+}
+
 export function eventsTableMissing(err: unknown): boolean {
   const e = err as { message?: string; code?: string } | null;
   return isMissingTableError(e, "site_scan_events") || /no such table: site_scan_events/i.test(e?.message ?? "");

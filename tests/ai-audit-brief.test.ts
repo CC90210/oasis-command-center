@@ -649,9 +649,34 @@ async function main() {
   await check("a page is read up to the size cap; the time budget stops what is left", async () => {
     const big = `<html><title>Big</title><body>${"x".repeat(fetchMod.MAX_PAGE_BYTES + 50_000)}</body></html>`;
     const r = await fetchMod.readPage("https://big.ca/", deps(fakeWeb({ "https://big.ca/": { body: big } })), { accept: "html", deadline: clock + 1_000_000 });
-    assert.ok(r.ok && r.page.truncated && r.page.bytes === fetchMod.MAX_PAGE_BYTES);
+    // The text kept is the cap; `bytes` is what came over the wire (the page-size check reads it).
+    assert.ok(r.ok && r.page.truncated && r.page.html.length === fetchMod.MAX_PAGE_BYTES && r.page.bytes === big.length);
+    const huge = `<html><body>${"y".repeat(fetchMod.RAW_PAGE_BYTES + 10_000)}</body></html>`;
+    const capped = await fetchMod.readPage("https://huge.ca/", deps(fakeWeb({ "https://huge.ca/": { body: huge } })), { accept: "html", deadline: clock + 1_000_000 });
+    assert.ok(capped.ok && capped.page.truncated && capped.page.bytes === fetchMod.RAW_PAGE_BYTES, "no more than RAW_PAGE_BYTES is downloaded");
     const late = await fetchMod.readPage("https://big.ca/", deps(fakeWeb({})), { accept: "html", deadline: clock - 1 });
     assert.deepEqual(late.ok ? null : late.error, "out_of_time");
+  });
+  await check("a theme's inline CSS does not use up the read: the page's own content past it is read (blyssofficial.com, 2026-11-28)", async () => {
+    // A Shopify-shaped home page: 700 KB of theme CSS before the first word, the phone link after it.
+    const css = `.a{color:red}`.repeat(55_000);
+    const shop = `<html><head><title>Shop</title><style>${css}</style><style media="print">${css.slice(0, 1_000)}</style></head><body><a href="tel:+17055550100">Call 705 555 0100</a></body></html>`;
+    assert.ok(shop.length > fetchMod.MAX_PAGE_BYTES, "the fixture is past the old window");
+    const r = await fetchMod.readPage("https://shop.ca/", deps(fakeWeb({ "https://shop.ca/": { body: shop } })), { accept: "html", deadline: clock + 1_000_000 });
+    assert.ok(r.ok, "read");
+    if (!r.ok) return;
+    assert.equal(r.page.truncated, false, "the whole page fits once its CSS is set aside");
+    assert.equal(r.page.bytes, shop.length, "the size is the page's real size");
+    assert.ok(r.page.html.includes('href="tel:+17055550100"'), "the phone link past the CSS is read");
+    assert.ok(r.page.html.includes("<style></style>") && r.page.html.includes('<style media="print"></style>'), "the tags stay, emptied");
+    const checks = checksMod.runSiteChecks({ pages: [r.page], https: { served: true, httpRedirects: true }, sitemap: null });
+    assert.equal(checks.find((c) => c.key === "click_to_call")?.status, "yes", "tap-to-call is found, not 'not known'");
+    // A style the read cut off before it closed is cut at its tag; text is never kept from inside CSS.
+    assert.equal(fetchMod.withoutStyles(`<p>a</p><style>b{} <p>c</p>`), "<p>a</p><style>");
+    assert.equal(fetchMod.withoutStyles(`<STYLE type="text/css">x</STYLE><p>y</p>`), `<STYLE type="text/css"></STYLE><p>y</p>`);
+    // robots.txt and other text are read as they are.
+    const robots = await fetchMod.readPage("https://shop.ca/robots.txt", deps(fakeWeb({ "https://shop.ca/robots.txt": { body: "<style>x</style>", type: "text/plain" } })), { accept: "text", deadline: clock + 1_000_000 });
+    assert.ok(robots.ok && robots.page.html === "<style>x</style>", "only HTML pages have their CSS set aside");
   });
   await check("a page left unread for lack of time says so, never that its robots.txt could not be read", async () => {
     // The time runs out right after the home page, which links to a page on www. (another host, whose robots.txt is not read yet).

@@ -5,7 +5,7 @@
  */
 import assert from "node:assert/strict";
 import { extractSignals, tidyName } from "../lib/site-scan/signals";
-import { runSiteChecks, type PageSnapshot } from "../lib/ai-audit/site-checks";
+import { decodeEntities, LEGAL_PAGE, pagesToRead, runSiteChecks, type PageSnapshot } from "../lib/ai-audit/site-checks";
 
 function page(url: string, html: string, status = 200): PageSnapshot {
   return { url, finalUrl: url, status, contentType: "text/html", html, bytes: html.length, ms: 300, truncated: false };
@@ -129,5 +129,45 @@ const tidiedLabel = extractSignals({
 <script type="application/ld+json">{"@context":"https://schema.org","@type":"LocalBusiness","name":"Westside Dental"}</script></head><body></body></html>`)],
 });
 assert.equal(tidiedLabel.business_name, "Westside Dental");
+
+// ---- Live 2026-11-28, blyssofficial.com (a Shopify store) -----------------------------------------------
+// 1. Named entities: "Contact &ndash; blyss" was shown raw in the feed and the browser frame.
+assert.equal(decodeEntities("Contact &ndash; blyss"), "Contact – blyss");
+assert.equal(decodeEntities("Caf&eacute; &Eacute;t&eacute; &hellip; &rsquo;"), "Café Été … ’");
+assert.equal(decodeEntities("&amp;ndash;"), "&ndash;", "an escaped ampersand stays text, as before");
+assert.equal(decodeEntities("Fish &chips; &bogus;"), "Fish &chips; &bogus;", "an unknown name is left as written");
+
+// 2. "terms-of-service" matched "service" and was read as the services page: its H1 became the headline
+// and the California consumer-affairs number in its fine print became the business's phone.
+const SHOP_HOME = `<html><head><title>Blyss | Natural Mop Soap That Smells Like Luxury &ndash; blyss</title>
+<meta name="description" content="Plant-based mop soap that cleans floors and leaves the whole home smelling like luxury."></head><body>
+<nav><a href="/pages/contact">Contact</a><a href="/pages/terms-of-service">Terms of Service</a><a href="/policies/refund-policy">Refund policy</a>
+<a href="/pages/privacy">Privacy</a><a href="/collections/shop-all">Shop all</a><a href="/pages/about-us">About Us</a></nav>
+<div class="logo">blyss</div></body></html>`;
+const picked = pagesToRead(page("https://blyssofficial.com/", SHOP_HOME), () => true);
+assert.deepEqual(
+  picked.map((p) => [p.kind, new URL(p.url).pathname]),
+  [["contact", "/pages/contact"], ["services", "/collections/shop-all"], ["about", "/pages/about-us"]],
+  "no policy page is read; a shop's catalogue is its services page",
+);
+for (const legal of ["/pages/terms-of-service", "/policies/refund-policy", "/privacy-policy", "/terms", "/pages/shipping-policy", "/cookies"]) {
+  assert.ok(LEGAL_PAGE.test(`${legal} x`), `${legal} is a legal page`);
+}
+for (const service of ["/legal-services", "/services/tax-returns", "/practice-areas", "/our-services", "/workshop-classes"]) {
+  assert.ok(!LEGAL_PAGE.test(`${service} x`), `${service} is not a legal page`);
+}
+const lawFirm = pagesToRead(page("https://law.example/", `<html><body><a href="/legal-services">Legal services</a><a href="/terms">Terms</a></body></html>`), () => true);
+assert.deepEqual(lawFirm.map((p) => new URL(p.url).pathname), ["/legal-services"], "a law firm's services page is still read");
+
+// 3. The headline is the home page's own: another page's H1 is that page's title, and a home H1 that
+// only repeats the name gives way to the description.
+const TERMS = `<html><head><title>Terms of Service &ndash; blyss</title></head><body><h1>Terms of Service</h1>
+<p>Complaint Assistance Unit, California Department of Consumer Affairs, (916) 445-1254.</p></body></html>`;
+const shop = extractSignals({
+  domain: "blyssofficial.com",
+  pages: [page("https://blyssofficial.com/", SHOP_HOME.replace('<div class="logo">blyss</div>', "<h1>blyss</h1>")), page("https://blyssofficial.com/pages/terms-of-service", TERMS)],
+});
+assert.equal(shop.tagline, "Plant-based mop soap that cleans floors and leaves the whole home smelling like luxury.", "never another page's H1, never the name again");
+assert.equal(shop.title, "Blyss | Natural Mop Soap That Smells Like Luxury – blyss", "the title is decoded");
 
 console.log("site-scan-signals: ok");

@@ -36,6 +36,10 @@ function clamp(n: number): number {
 export const MIN_READABLE_POINTS = 25;
 /** Under this share of the total's weight scored, the site gets no total. */
 export const MIN_SCORED_WEIGHT = 50;
+/** A pillar scored on the part that could be read, with nothing found missing there. */
+export const PARTIAL_DETAIL = "Scored on the part that could be read from outside; most of it can only be checked from inside the site.";
+/** What scores stored before `partial` existed said instead: read as partial too. */
+export const LEGACY_PARTIAL_DETAIL = "Mostly unreadable from here.";
 
 /** A pillar is a sum of points; each missing item is a candidate fix with its own points. */
 function pillar(
@@ -60,8 +64,9 @@ function pillar(
   // `impact` here is the fix's weighted gain over 100 weight; scoreFacts rescales it to the scored
   // weight once that is known, the same denominator the total uses.
   const candidates: Candidate[] = missing.map((m) => ({ ...m.fix, pillar: key, points: m.points, impact: (m.points * WEIGHTS[key]) / readable }));
-  const detail = missing.length ? `Missing: ${missing.map((m) => m.fix.title).join("; ")}.` : unknownPoints >= 50 ? "Mostly unreadable from here." : detailWhenFull;
-  return { pillar: { key, label: LABELS[key], score: clamp((score / readable) * 100), weight: WEIGHTS[key], detail }, candidates };
+  const partial = unknownPoints >= 50;
+  const detail = missing.length ? `Missing: ${missing.map((m) => m.fix.title).join("; ")}.` : partial ? PARTIAL_DETAIL : detailWhenFull;
+  return { pillar: { key, label: LABELS[key], score: clamp((score / readable) * 100), weight: WEIGHTS[key], detail, ...(partial ? { partial } : {}) }, candidates };
 }
 
 /** The claim panel's promise, true to the report above it: no "three fixes" when none were priced. */

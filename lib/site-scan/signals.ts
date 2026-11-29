@@ -362,7 +362,12 @@ export function extractSignals(input: { domain: string; pages: readonly PageSnap
       ? lastPart
       : (nameFromTitle[0] ?? null));
   const businessName = clean(chosenName ?? input.domain, 80) ?? input.domain;
-  const tagline = clean(h1[0] ?? metaDescription ?? (nameFromTitle.length > 1 ? nameFromTitle.slice(1).join(" ") : null), 200);
+  // The headline is the home page's own: another page's H1 is that page's title ("Contact", "Terms of
+  // Service": blyssofficial.com showed "Terms of Service" as its headline, 2026-11-28). A home H1 that
+  // only repeats the name (a logo in an h1) says nothing, so the description is used instead.
+  const sameName = (t: string) => t.trim().toLowerCase() === businessName.trim().toLowerCase();
+  const homeHeadline = textsOf(home.html, homeLower, "h1", 3).find((t) => !sameName(t));
+  const tagline = clean(homeHeadline ?? metaDescription ?? (nameFromTitle.length > 1 ? nameFromTitle.slice(1).join(" ") : null), 200);
   const words = allText.split(/\s+/).filter(Boolean);
 
   return {
