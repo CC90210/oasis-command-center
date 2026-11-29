@@ -52,11 +52,13 @@ import {
 
 export const MAX_PAGE_BYTES = 600_000;
 /**
- * CSS is most of many pages' weight and no check reads it: Shopify themes inline hundreds of KB of
- * <style> before the first word (blyssofficial.com, 2026-11-28: the read stopped at 600 KB inside the
- * theme, so tap-to-call, the contact form, booking and social links could only be "not known"). An
- * HTML page is read with each <style> block emptied, so MAX_PAGE_BYTES of text buys page content, and
- * RAW_PAGE_BYTES bounds what is downloaded. `bytes` stays what came over the wire (the page-size check).
+ * CSS and inline SVG are most of many pages' weight and no check reads inside them: Shopify themes
+ * inline hundreds of KB of <style> before the first word, and illustrations arrive as SVG path data
+ * (blyssofficial.com, 2026-11-28: the read stopped at 600 KB inside the theme, and its About page is
+ * 1.2 MB, 711 KB of it SVG, so tap-to-call, the contact form, booking and social links could only be
+ * "not known"). An HTML page is read with each <style> and <svg> block emptied (the tags, and the links
+ * around an icon, stay), so MAX_PAGE_BYTES of text buys page content, and RAW_PAGE_BYTES bounds what is
+ * downloaded. `bytes` stays what came over the wire (the page-size check reads it).
  */
 export const RAW_PAGE_BYTES = 1_500_000;
 export const PAGE_TIMEOUT_MS = 8_000;
@@ -123,20 +125,25 @@ export type SiteReport = {
 
 type Read = { ok: true; page: PageSnapshot } | { ok: false; error: string; finalUrl: string | null; status: number | null };
 
-const STYLE_BLOCK = /(<style\b[^>]*>)[\s\S]*?(<\/style\s*>)/gi;
+const BULK_BLOCK = /(<(style|svg)\b[^>]*>)[\s\S]*?(<\/\2\s*>)/gi;
 
 /**
- * The page with every <style> block emptied (the tags stay, so the markup's shape is unchanged). A
- * <style> the read cut off before it closed runs to the end of what was read, so it is cut there.
- * One pass and two index scans: a page with hundreds of style tags stays linear.
+ * The page with every <style> and <svg> block emptied (the tags stay, so the markup's shape and the
+ * links around icons are unchanged). A block the read cut off before it closed runs to the end of
+ * what was read, so the page is cut at its tag. One pass and a few index scans: a page with hundreds
+ * of icons stays linear.
  */
-export function withoutStyles(html: string): string {
-  const slim = html.replace(STYLE_BLOCK, "$1$2");
+export function slimHtml(html: string): string {
+  const slim = html.replace(BULK_BLOCK, "$1$3");
   const lower = asciiLower(slim);
-  const open = lower.lastIndexOf("<style");
-  if (open < 0 || lower.indexOf("</style", open) >= 0) return slim;
-  const end = slim.indexOf(">", open);
-  return end < 0 ? slim.slice(0, open) : slim.slice(0, end + 1);
+  let cut = slim.length;
+  for (const tag of ["style", "svg"]) {
+    const open = lower.lastIndexOf(`<${tag}`);
+    if (open < 0 || lower.indexOf(`</${tag}`, open) >= 0) continue;
+    const end = slim.indexOf(">", open);
+    cut = Math.min(cut, end < 0 ? open : end + 1);
+  }
+  return slim.slice(0, cut);
 }
 
 async function readBody(res: Response, maxBytes: number, opts: { html?: boolean } = {}): Promise<{ text: string; bytes: number; truncated: boolean }> {
@@ -174,7 +181,7 @@ async function readBody(res: Response, maxBytes: number, opts: { html?: boolean 
   }
   const text = new TextDecoder("utf-8", { fatal: false }).decode(all);
   if (!opts.html) return { text, bytes, truncated };
-  const slim = withoutStyles(text);
+  const slim = slimHtml(text);
   return slim.length > maxBytes ? { text: slim.slice(0, maxBytes), bytes, truncated: true } : { text: slim, bytes, truncated };
 }
 

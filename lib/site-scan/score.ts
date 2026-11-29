@@ -41,32 +41,48 @@ export const PARTIAL_DETAIL = "Scored on the part that could be read from outsid
 /** What scores stored before `partial` existed said instead: read as partial too. */
 export const LEGACY_PARTIAL_DETAIL = "Mostly unreadable from here.";
 
-/** A pillar is a sum of points; each missing item is a candidate fix with its own points. */
+/**
+ * A pillar is a sum of points; each missing item is a candidate fix with its own points. An item that
+ * does not apply to this kind of business ("na": online booking for an online store) is left out of
+ * the pillar altogether: neither earned, unknown nor a fix.
+ */
 function pillar(
   key: ScorePillar["key"],
-  items: Array<{ earned: boolean | null; points: number; fix?: Omit<ScanFix, "impact"> & { detail?: string } }>,
+  items: Array<{ earned: boolean | null | "na"; points: number; fix?: Omit<ScanFix, "impact"> & { detail?: string } }>,
   detailWhenFull: string,
 ): { pillar: ScorePillar; candidates: Candidate[] } {
   let score = 0;
   let unknownPoints = 0;
+  let total = 0;
   const missing: Array<{ points: number; fix: Omit<ScanFix, "impact"> }> = [];
   for (const it of items) {
+    if (it.earned === "na") continue;
+    total += it.points;
     if (it.earned === true) score += it.points;
     else if (it.earned === null) unknownPoints += it.points;
     else if (it.fix) missing.push({ points: it.points, fix: it.fix });
   }
   // Unknowns neither earn nor lose: the pillar is scored over what could be read, and a fix is
   // worth what it moves on that same scale (points / readable of the pillar, times its weight).
-  const readable = 100 - unknownPoints;
-  if (readable < MIN_READABLE_POINTS) {
+  // Shares are of the points that apply (every pillar's items sum to 100 when all apply).
+  const readable = total - unknownPoints;
+  if (total === 0 || (readable / total) * 100 < MIN_READABLE_POINTS) {
     return { pillar: { key, label: LABELS[key], score: null, weight: WEIGHTS[key], detail: "Not enough of this could be read from outside to score it." }, candidates: [] };
   }
   // `impact` here is the fix's weighted gain over 100 weight; scoreFacts rescales it to the scored
   // weight once that is known, the same denominator the total uses.
   const candidates: Candidate[] = missing.map((m) => ({ ...m.fix, pillar: key, points: m.points, impact: (m.points * WEIGHTS[key]) / readable }));
-  const partial = unknownPoints >= 50;
+  const partial = unknownPoints * 2 >= total;
   const detail = missing.length ? `Missing: ${missing.map((m) => m.fix.title).join("; ")}.` : partial ? PARTIAL_DETAIL : detailWhenFull;
   return { pillar: { key, label: LABELS[key], score: clamp((score / readable) * 100), weight: WEIGHTS[key], detail, ...(partial ? { partial } : {}) }, candidates };
+}
+
+/** Store platforms the site check can name (lib/ai-audit/site-checks.ts, the "platform" check's `found`). */
+const STORE_PLATFORM = /shopify|bigcommerce|woocommerce|magento|prestashop|ecwid|wix stores|squarespace commerce|lightspeed|shopware|volusion|opencart/i;
+
+/** The site is an online store: it is built on a store platform. */
+export function sellsOnline(facts: ScanFacts): boolean {
+  return facts.checks.some((c) => c.key === "platform" && c.found.some((f) => STORE_PLATFORM.test(f)));
 }
 
 /** The claim panel's promise, true to the report above it: no "three fixes" when none were priced. */
@@ -92,7 +108,9 @@ export function scoreFacts(facts: ScanFacts): ScanScore {
     [
       { earned: tri("click_to_call"), points: 25, fix: { key: "click_to_call", title: "Tap-to-call phone link", why: "On a phone, a number that is not a link is a number nobody dials.", automation: "missed_call_textback" } },
       { earned: tri("contact_form"), points: 20, fix: { key: "contact_form", title: "A contact form that answers back", why: "Without a form, after-hours visitors have no way to leave a request.", automation: "lead_form_autoreply" } },
-      { earned: tri("online_booking"), points: 30, fix: { key: "online_booking", title: "Online booking", why: "Visitors who can book without calling book more often, and at night.", automation: "booking_and_reminders" } },
+      // An online store sells through its cart: online booking is not what it lacks (blyssofficial.com,
+      // 2026-11-29, was told "Online booking" was its biggest fix once its pages were read whole).
+      { earned: sellsOnline(facts) ? "na" : tri("online_booking"), points: 30, fix: { key: "online_booking", title: "Online booking", why: "Visitors who can book without calling book more often, and at night.", automation: "booking_and_reminders" } },
       { earned: s ? s.cta_phrases.length > 0 : null, points: 15, fix: { key: "cta", title: "A clear call to action", why: "No page tells the visitor what to do next.", automation: "conversion_page" } },
       // Read pages with no chat tool are evidence of none; with no pages read, only the check can say.
       { earned: tri("live_chat") === true || (s ? s.chat_tools.length > 0 : false) ? true : s ? false : tri("live_chat"), points: 10, fix: { key: "chat", title: "Chat or text-back", why: "A question that waits for business hours is usually asked elsewhere.", automation: "missed_call_textback" } },

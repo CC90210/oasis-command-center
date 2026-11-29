@@ -877,6 +877,11 @@ export function runSiteChecks(input: {
   const cutAt = (p: PageSnapshot | undefined) => (p ? `only the first ${kb(p.bytes)} of ${p === home ? "the home page" : p.finalUrl} was read` : null);
   const homeCut = cutAt(home.truncated ? home : undefined);
   const anyCut = cutAt(pages.find((p) => p.truncated));
+  // For what a visitor acts on (a phone or email link, a form, booking, a social profile), a cut product,
+  // collection or blog page leaves nothing unsaid: it is the home page's template, header and footer
+  // included, and the home page was read whole. One 1.5 MB Shopify product page made all five "not known"
+  // on blyssofficial.com (2026-11-29). The home page and the pages a buyer acts on still count when cut.
+  const actCut = cutAt(pages.find((p) => p.truncated && (p === home || !isItemPage(p.finalUrl))));
   // ...a page has more links than are read (the home page's are where the pages to read were chosen from)...
   const linksCapped = first(...readings.map((r) => r.linksCapped));
   // ...or the page the home page links to for it could not be read.
@@ -925,10 +930,10 @@ export function runSiteChecks(input: {
   checks.push(yesNo("meta_description", !!description, "The home page has a search description.", "The home page has no search description, so search engines write their own snippet.", [], description ? { url: home.finalUrl, excerpt: description.content.slice(0, 160) } : null, false, first(homeCut, metaCapped)));
 
   const tel = firstLink(readings, (h) => /^tel:/i.test(h));
-  checks.push(yesNo("click_to_call", !!tel, "A phone number on the site can be tapped to call.", `None of ${read} has a tap-to-call phone link.`, [], tel ? { url: tel.page.finalUrl, excerpt: excerptAt(tel.page.html, tel.index, 60) } : null, js, first(anyCut, linksCapped, contactUnread)));
+  checks.push(yesNo("click_to_call", !!tel, "A phone number on the site can be tapped to call.", `None of ${read} has a tap-to-call phone link.`, [], tel ? { url: tel.page.finalUrl, excerpt: excerptAt(tel.page.html, tel.index, 60) } : null, js, first(actCut, linksCapped, contactUnread)));
 
   const mail = firstLink(readings, (h) => /^mailto:/i.test(h));
-  checks.push(yesNo("email_link", !!mail, "The site has an email link.", `None of ${read} has an email link.`, [], mail ? { url: mail.page.finalUrl, excerpt: excerptAt(mail.page.html, mail.index, 60) } : null, js, first(anyCut, linksCapped, contactUnread)));
+  checks.push(yesNo("email_link", !!mail, "The site has an email link.", `None of ${read} has an email link.`, [], mail ? { url: mail.page.finalUrl, excerpt: excerptAt(mail.page.html, mail.index, 60) } : null, js, first(actCut, linksCapped, contactUnread)));
 
   const forms = contactForms(readings);
   checks.push(
@@ -942,11 +947,11 @@ export function runSiteChecks(input: {
         }
       : !js && forms.unsure
         ? { key: "contact_form", status: "unknown", detail: forms.unsure, found: [], evidence: null }
-        : yesNo("contact_form", false, "", `None of ${read} has a contact form.`, [], null, js, first(anyCut, forms.capped, homeReading.linksCapped, contactUnread)),
+        : yesNo("contact_form", false, "", `None of ${read} has a contact form.`, [], null, js, first(actCut, forms.capped, homeReading.linksCapped, contactUnread)),
   );
 
   const booking = findAll(readings, BOOKING);
-  checks.push(yesNo("online_booking", booking.found.length > 0, `Visitors can book online (${booking.found.join(", ")}).`, `No online booking tool was found on ${read}.`, booking.found, booking.evidence, js, first(anyCut, homeReading.linksCapped, notRead("booking"))));
+  checks.push(yesNo("online_booking", booking.found.length > 0, `Visitors can book online (${booking.found.join(", ")}).`, `No online booking tool was found on ${read}.`, booking.found, booking.evidence, js, first(actCut, homeReading.linksCapped, notRead("booking"))));
 
   const chat = findAll(readings, CHAT);
   checks.push(yesNo("live_chat", chat.found.length > 0, `The site has live chat (${chat.found.join(", ")}).`, `No live chat tool was found on ${read}.`, chat.found, chat.evidence, js, anyCut));
@@ -974,7 +979,7 @@ export function runSiteChecks(input: {
       social.evidence ??= { url: r.page.finalUrl, excerpt: link.href.slice(0, 200) };
     }
   }
-  checks.push(yesNo("social_links", social.found.length > 0, `The site links to ${social.found.join(", ")}.`, `None of ${read} links to a social profile.`, social.found, social.evidence, js, first(anyCut, linksCapped)));
+  checks.push(yesNo("social_links", social.found.length > 0, `The site links to ${social.found.join(", ")}.`, `None of ${read} links to a social profile.`, social.found, social.evidence, js, first(actCut, linksCapped)));
 
   const sm = input.sitemap;
   checks.push(
@@ -1011,6 +1016,17 @@ export function runSiteChecks(input: {
  * phone. Narrow on purpose: a law firm's "/legal-services" and an accountant's "/tax-returns" stay.
  */
 export const LEGAL_PAGE = /\b(?:terms(?:[-_ ](?:of|and)[-_ ][a-z]+)?|privacy|(?:refund|return|shipping|cookie)s?[-_ ]polic(?:y|ies)|policies|disclaimer|cookies|gdpr|ccpa|imprint|impressum|legal[-_ ](?:notice|information))\b/i;
+
+/** One page of many of its kind (a product, a collection, a blog post), built on the home page's template. */
+const ITEM_PATH = /\/(?:products?|collections?|shop|store|items?|blogs?|news|posts?|articles?)(?:\/|$)/i;
+
+export function isItemPage(url: string): boolean {
+  try {
+    return ITEM_PATH.test(new URL(url).pathname);
+  } catch {
+    return false;
+  }
+}
 
 /** Links worth reading after the home page: contact, booking, services, pricing, about, FAQ. At most `max`, one per kind first, each with the kind it was chosen as. */
 export function pagesToRead(home: PageSnapshot, sameSite: (u: URL) => boolean, max = 8): LinkedPage[] {

@@ -70,6 +70,16 @@ function scoring() {
   assert.equal(half.partial, true);
   assert.equal(half.detail, PARTIAL_DETAIL);
 
+  // An online store is not told to take bookings (blyssofficial.com, 2026-11-29: "Online booking" was
+  // its biggest fix once its pages were read whole); a service business still is.
+  const built: SiteCheck = { key: "platform", status: "yes", detail: "The site is built on Shopify.", found: ["Shopify"], evidence: null };
+  const shop = scoreFacts(facts({}, [built, check("click_to_call", "yes"), check("contact_form", "yes"), check("online_booking", "no"), check("live_chat", "yes")]));
+  assert.ok(!shop.fixes.some((f) => f.key === "online_booking"), "no booking fix for a shop");
+  assert.equal(shop.pillars.find((p) => p.key === "conversion")!.score, 100, "booking does not count against a shop");
+  const salon = scoreFacts(facts({}, [check("click_to_call", "yes"), check("contact_form", "yes"), check("online_booking", "no"), check("live_chat", "yes")]));
+  assert.ok(salon.fixes.some((f) => f.key === "online_booking"), "a service business still is");
+  assert.equal(salon.pillars.find((p) => p.key === "conversion")!.score, 70);
+
   // An unread site has no score at all, not 0/100, and the narrative says so.
   const unread = facts({ site: { unread: "no_answer", pages_read: 0, notes: [], https_served: false, response_ms: null, html_kb: null }, signals: null }, []);
   const u = scoreFacts(unread);

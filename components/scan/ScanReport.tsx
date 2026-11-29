@@ -31,12 +31,17 @@ const WEAK_AREA: Readonly<Record<ScorePillar["key"], string>> = {
   reach: "following up with the people who visit",
 };
 
-/** A heading and a sentence for the score: the band picks the heading, the weakest pillar the advice. */
+/**
+ * A heading and a sentence for the score: the band picks the heading; the advice names the pillar with
+ * the most points to gain once its weight is counted (the same arithmetic the fixes are ranked by), so
+ * it never points at a low but light pillar while the fixes below sit in a heavier one.
+ */
 export function verdictFor(total: number, pillars: ScorePillar[]): { title: string; advice: string | null } {
   const scored = pillars.filter((p): p is ScorePillar & { score: number } => typeof p.score === "number");
-  const weakest = scored.reduce<(typeof scored)[number] | null>((w, p) => (w === null || p.score < w.score ? p : w), null);
+  const gap = (p: (typeof scored)[number]) => (100 - p.score) * p.weight;
+  const most = scored.reduce<(typeof scored)[number] | null>((w, p) => (w === null || gap(p) > gap(w) ? p : w), null);
   const title = total >= 80 ? "A strong site." : total >= 60 ? "A solid site with clear gaps." : total >= 45 ? "Some gaps here are worth fixing soon." : "This site has gaps that likely cost you enquiries.";
-  return { title, advice: weakest ? `The most to gain is in ${WEAK_AREA[weakest.key]}.` : null };
+  return { title, advice: most && gap(most) > 0 ? `The most to gain is in ${WEAK_AREA[most.key]}.` : null };
 }
 
 function Section({ title, lead, children }: { title: string; lead?: string | null; children?: React.ReactNode }) {
