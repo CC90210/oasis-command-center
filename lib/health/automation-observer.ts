@@ -221,13 +221,26 @@ function failedHow(row: Row): string {
  * which named no job and did not say whether anything needed doing.
  */
 export function businessOutcomesReason(stuck: Row[], failed: Row[], jobs: Row[]): string {
-  const names = new Map(jobs.map((job) => [String(job.id), String(job.name || "").trim()]));
-  const name = (row: Row) => names.get(String(row.job_id)) || `job ${String(row.job_id)}`;
+  const byId = new Map(jobs.map((job) => [String(job.id), job]));
+  const name = (row: Row) => {
+    const job = byId.get(String(row.job_id));
+    const named = String(job?.name || "").trim();
+    return named || (job ? `job ${String(row.job_id)}` : `a removed job (id ${String(row.job_id).slice(0, 8)})`);
+  };
   const parts: string[] = [];
-  if (stuck.length > 0) {
-    parts.push(`${stuck.length === 1 ? "Lost run" : "Lost runs"}: ${namedRuns(stuck, name)} ended without an outcome.`);
-    parts.push(stuck.length === 1 ? "It runs again on its schedule; nothing to do unless it repeats." : "Each runs again on its schedule; nothing to do unless it repeats.");
-  }
+  // What happens next depends on the job: only an active one runs again by itself. A lost
+  // run of a job that is off, or gone, stays on this check until someone acts.
+  const scheduled = stuck.filter((row) => Number(byId.get(String(row.job_id))?.is_active));
+  const off = stuck.filter((row) => byId.has(String(row.job_id)) && !Number(byId.get(String(row.job_id))?.is_active));
+  const removed = stuck.filter((row) => !byId.has(String(row.job_id)));
+  const lost = (rows: Row[], next: string, nextMany: string) => {
+    if (rows.length === 0) return;
+    parts.push(`${rows.length === 1 ? "Lost run" : "Lost runs"}: ${namedRuns(rows, name)} ended without an outcome.`);
+    parts.push(rows.length === 1 ? next : nextMany);
+  };
+  lost(scheduled, "It runs again on its schedule; nothing to do unless it repeats.", "Each runs again on its schedule; nothing to do unless it repeats.");
+  lost(off, "It is switched off, so nothing runs it again and this stays open until it is turned back on.", "They are switched off, so nothing runs them again and this stays open until they are turned back on.");
+  lost(removed, "Its job no longer exists, so nothing will run it again.", "Their jobs no longer exist, so nothing will run them again.");
   if (failed.length > 0) {
     parts.push(`${failed.length === 1 ? "Failed run" : "Failed runs"}: ${namedRuns(failed, name, failedHow)}.`);
     parts.push(failed.length === 1 ? "It runs again on its schedule; if that run fails too, open its last result in Automations." : "Each runs again on its schedule; if the next run fails too, open its last result in Automations.");

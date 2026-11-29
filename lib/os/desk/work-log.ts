@@ -48,6 +48,7 @@ const GROUP_KEY: Record<Kind, "needs_you" | "done" | "commits" | "next"> = { nee
 const PROJECT_LABEL: Record<WorkLogProject, string> = { blyss: "Blyss", olivet: "Olivet", fleet: "Fleet", other: "Other" };
 
 const ITEM_ROWS = 300;
+const OPEN_NEED_ROWS = 100;
 const COMMIT_ROWS = 200;
 const UPDATE_ROWS = 40;
 const UPDATES_SHOWN = 12;
@@ -58,13 +59,15 @@ const SHORT_TEXT = 80;
 const DAY = /^\d{4}-\d{2}-\d{2}$/;
 /** A squash merge's trailing pull request number: "... drafts (#826)". */
 const PULL_REQUEST_REF = /\s*\(#\d+\)$/;
-const UPDATE_PREFIX = new RegExp(`^${SESSION_UPDATE_TITLE}\\b[\\s,:;.\\-–—]*`, "i");
+/** "Bravo update · Blyss popups" (BEA scripts/send_update.py), "Bravo update, ..." and the like. */
+const UPDATE_PREFIX = new RegExp(`^${SESSION_UPDATE_TITLE}\\b[\\s,:;.·•|\\-–—]*`, "i");
 
 const HOW_TO_READ =
   "needs_you: steps only CC can take (open until he does them, resolved once done). done: finished work. " +
   "commits: raw commit subjects, so say what each did in plain words and never quote a hash or an id. " +
-  "next: what the work picks up next. session_updates: notes the sessions posted; they can repeat done items. " +
-  "left_out counts the oldest items that did not fit. Projects are in CC's order, Blyss first.";
+  "next: what the work picks up next. session_updates: notes the sessions posted; they can repeat done items " +
+  "and are not split by project. left_out counts the oldest items that did not fit. " +
+  "Projects are in CC's order, Blyss first.";
 
 type Entry = {
   id: string;
@@ -115,6 +118,21 @@ export function workLogDays(window: WorkLogWindow, nowMs: number): { from: strin
   return { from: window === "week" ? addDays(today, -6) : today, to: today };
 }
 
+/**
+ * The UTC instant a Toronto date starts, as "YYYY-MM-DDTHH:MM:SS": 04:00 or 05:00 UTC
+ * on that date (Toronto changes its clocks at 02:00, never at midnight). Left without
+ * fraction or zone so that, compared as text, it sorts correctly against both writers'
+ * timestamps ("...00.123Z" and "...00.123456+00:00").
+ */
+export function torontoDayStartUtc(day: string): string {
+  const [y, m, d] = day.split("-").map(Number);
+  for (const hour of [4, 5]) {
+    const ms = Date.UTC(y, m - 1, d, hour);
+    if (torontoDateOf(ms) === day) return new Date(ms).toISOString().slice(0, 19);
+  }
+  return `${day}T05:00:00`;
+}
+
 /** A stored timestamp as epoch ms. Both writers store ISO UTC; one with no zone is read as UTC. NaN when unreadable. */
 export function storedInstant(value: unknown): number {
   const s = String(value ?? "").trim().replace(" ", "T");
@@ -159,24 +177,29 @@ async function readEntries(db: WorkLogDb | null, tenantId: string, from: string,
   const columns = "id, day, project, kind, title, detail, status, created_at";
   const scope = project ? " AND project = ?" : "";
   const scoped = project ? [project] : [];
+  // One write stamps a whole batch with one created_at (a session's notes, a run of
+  // commits in git log order, newest first), so rowid keeps the batch's own order.
+  const newest = "ORDER BY day DESC, created_at DESC, rowid ASC";
   try {
-    const [items, commits] = await Promise.all([
-      // The window's items, and every needs_you still open whatever its day.
+    const [items, openNeeds, commits] = await Promise.all([
       db.execute({
-        sql: `SELECT ${columns} FROM work_log WHERE tenant_id = ? AND kind <> 'commit'
-                AND ((day >= ? AND day <= ?) OR (kind = 'needs_you' AND status = 'open'))${scope}
-              ORDER BY day DESC, created_at DESC LIMIT ?`,
+        sql: `SELECT ${columns} FROM work_log WHERE tenant_id = ? AND kind <> 'commit' AND day >= ? AND day <= ?${scope} ${newest} LIMIT ?`,
         args: [tenantId, from, to, ...scoped, ITEM_ROWS],
       }),
+      // Every needs_you still open, whatever its day: its own read, so a busy window
+      // can never push an old one out of the items' limit.
       db.execute({
-        sql: `SELECT ${columns} FROM work_log WHERE tenant_id = ? AND kind = 'commit' AND day >= ? AND day <= ?${scope}
-              ORDER BY day DESC, created_at DESC LIMIT ?`,
+        sql: `SELECT ${columns} FROM work_log WHERE tenant_id = ? AND kind = 'needs_you' AND status = 'open'${scope} ${newest} LIMIT ?`,
+        args: [tenantId, ...scoped, OPEN_NEED_ROWS],
+      }),
+      db.execute({
+        sql: `SELECT ${columns} FROM work_log WHERE tenant_id = ? AND kind = 'commit' AND day >= ? AND day <= ?${scope} ${newest} LIMIT ?`,
         args: [tenantId, from, to, ...scoped, COMMIT_ROWS],
       }),
     ]);
     const seen = new Set<string>();
     const entries: Entry[] = [];
-    for (const row of [...items.rows, ...commits.rows] as unknown as Array<Record<string, unknown>>) {
+    for (const row of [...openNeeds.rows, ...items.rows, ...commits.rows] as unknown as Array<Record<string, unknown>>) {
       const e = entryFrom(row);
       if (!e) continue;
       const inWindow = e.day >= from && e.day <= to;
@@ -200,10 +223,10 @@ type UpdatesRead = { updates: Update[]; note: string | null };
 
 async function readUpdates(db: WorkLogDb | null, tenantId: string, from: string, to: string): Promise<UpdatesRead> {
   if (!db) return { updates: [], note: "Session updates could not be read right now." };
-  // A Toronto day starts at 04:00 or 05:00 UTC on its own date and ends by 05:00 UTC
-  // on the next, so created_at in [from, to + 2 days) as text holds the whole window.
-  // Each update's own Toronto date then decides.
-  const read = await readSessionUpdates(db, tenantId, { since: from, before: addDays(to, 2), limit: UPDATE_ROWS });
+  // Exactly the window's instants, so the read's limit is spent on the window alone
+  // (a busy today can never crowd out yesterday). Each update's own Toronto date
+  // still decides, below.
+  const read = await readSessionUpdates(db, tenantId, { since: torontoDayStartUtc(from), before: torontoDayStartUtc(addDays(to, 1)), limit: UPDATE_ROWS });
   if (!read.ok) return { updates: [], note: read.reason === "not_installed" ? "Session updates are not set up in this workspace yet." : "Session updates could not be read right now." };
   const updates: Update[] = [];
   for (const r of read.rows) {
@@ -245,12 +268,13 @@ export async function readWorkLog(
 
   const left = { commits: 0, items: 0, session_updates: Math.max(0, posted.updates.length - UPDATES_SHOWN) };
   let updates = posted.updates.slice(0, UPDATES_SHOWN);
-  // Leave out the oldest matching entry. The order of the tiers below is what gives way
-  // first: commits, then done / next / resolved items, and an open needs_you last.
+  // Leave out the oldest matching entry; of entries written together, the last in the
+  // batch's own order. The order of the tiers below is what gives way first: commits,
+  // then done / next / resolved items, and an open needs_you last.
   const dropOldest = (match: (e: Entry) => boolean): boolean => {
     let pick = -1;
     entries.forEach((e, i) => {
-      if (match(e) && (pick < 0 || newestFirst(e, entries[pick]) > 0)) pick = i;
+      if (match(e) && (pick < 0 || newestFirst(e, entries[pick]) >= 0)) pick = i;
     });
     if (pick < 0) return false;
     entries.splice(pick, 1);

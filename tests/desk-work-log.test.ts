@@ -23,7 +23,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { createClient } from "@libsql/client";
-import { readWorkLog, workLogDays, workLogSummary, WORK_LOG_MAX_ITEMS, type WorkLogResult } from "../lib/os/desk/work-log";
+import { readWorkLog, torontoDayStartUtc, workLogDays, workLogSummary, WORK_LOG_MAX_ITEMS, type WorkLogResult } from "../lib/os/desk/work-log";
 
 const OASIS = "ef8d389e-3f15-43f2-ae00-3660f69a1452";
 const OTHER = "b2b2b2b2-0000-4000-8000-0000000000b2";
@@ -87,6 +87,11 @@ async function main(): Promise<void> {
     assert.deepEqual(workLogDays("week", SPRING_MORNING), { from: "2026-03-03", to: "2026-03-09" });
     // UTC has already moved on; Toronto has not.
     assert.deepEqual(workLogDays("today", Date.parse("2026-11-29T03:59:00Z")), { from: "2026-11-28", to: "2026-11-28" });
+    // A Toronto day starts at 04:00 UTC in EDT and 05:00 UTC in EST, the change days included.
+    assert.equal(torontoDayStartUtc("2026-11-01"), "2026-11-01T04:00:00", "fall-back day: midnight is still EDT");
+    assert.equal(torontoDayStartUtc("2026-11-02"), "2026-11-02T05:00:00");
+    assert.equal(torontoDayStartUtc("2026-03-08"), "2026-03-08T05:00:00", "spring-forward day: midnight is still EST");
+    assert.equal(torontoDayStartUtc("2026-03-09"), "2026-03-09T04:00:00");
   });
 
   await check("yesterday on the fall-back night: that day's items and updates, every open needs_you, nothing else", async () => {
@@ -101,6 +106,7 @@ async function main(): Promise<void> {
       ],
       notification_log: [
         update("2026-11-01T03:50:00.123456+00:00", "Bravo update, Spark's captions"), // 23:50 EDT Oct 31: in
+        update("2026-10-31T13:05:00Z", "Bravo update · Blyss Hub bug sweep"), // send_update.py's own format: in
         update("2026-11-01T04:10:00+00:00", "Bravo update, after midnight"), // 00:10 EDT Nov 1: out
         update("2026-10-31T03:30:00Z", "Bravo update, two days ago"), // Oct 30: out
         update("2026-10-31T16:00:00Z", "Bravo update: morning brief", { source: "vps:daily_brief.py" }),
@@ -116,12 +122,12 @@ async function main(): Promise<void> {
     assert.deepEqual(blyss.done?.map((x) => x.title), ["Popup preview shipped"]);
     assert.deepEqual(blyss.needs_you?.map((x) => [x.title, x.day, x.status]), [["Paste the Klaviyo key", "2026-10-01", "open"]]);
     assert.equal(blyss.next, undefined, "an open next step from an older day is not in the window");
-    assert.deepEqual(r.session_updates.map((u) => [u.at, u.topic]), [["2026-10-31 23:50", "Spark's captions"]]);
+    assert.deepEqual(r.session_updates.map((u) => [u.at, u.topic]), [["2026-10-31 23:50", "Spark's captions"], ["2026-10-31 09:05", "Blyss Hub bug sweep"]]);
     assert.equal(r.notes, undefined);
-    // The SQL is scoped to the workspace and asks for the same window.
+    // The SQL is scoped to the workspace and asks for the same window, to the instant.
     for (const c of f.calls) assert.equal(c.args[0], OASIS, c.sql);
     assert.ok(f.calls.some((c) => c.table === "work_log" && c.args.includes("2026-10-31")));
-    assert.ok(f.calls.some((c) => c.table === "notification_log" && c.args[2] === "2026-10-31" && c.args[3] === "2026-11-02"));
+    assert.ok(f.calls.some((c) => c.table === "notification_log" && c.args[2] === "2026-10-31T04:00:00" && c.args[3] === "2026-11-01T04:00:00"));
   });
 
   await check("Blyss first, then Olivet, Fleet, Other; inside a project: needs you, done, commits, next", async () => {
@@ -159,6 +165,7 @@ async function main(): Promise<void> {
     const r = await readWorkLog(f.db, OASIS, { project: "Olivet", nowMs: Date.parse("2026-11-28T22:00:00Z") });
     assert.equal(r.project, "Olivet");
     assert.deepEqual(r.projects.map((g) => g.project), ["Olivet"]);
+    assert.match(r.how_to_read, /not split by project/, "the model is told the updates are not filtered");
     assert.ok(f.calls.filter((c) => c.table === "work_log").every((c) => c.args.includes("olivet")));
     const unknown = await readWorkLog(f.db, OASIS, { project: "everything", window: "fortnight", nowMs: Date.parse("2026-11-28T22:00:00Z") });
     assert.equal(unknown.project, null, "an unknown project reads every project");
@@ -230,7 +237,8 @@ async function main(): Promise<void> {
     assert.match(none.notes!.join(" "), /could not be read/);
   }
 
-  await check("the real SQL runs on the migration's table, reads only this workspace, and agrees with the code", async () => {
+  /** An in-memory database with the production tables and the writers' own row shapes. */
+  async function realDb() {
     const db = createClient({ url: "file::memory:" });
     // BEA database/turso_migrations/bravo__264_work_log.sql, as applied in production.
     await db.executeMultiple(`
@@ -251,6 +259,15 @@ async function main(): Promise<void> {
       sql: "INSERT INTO work_log (id,tenant_id,day,project,kind,title,detail,status,source,created_at) VALUES (?,?,?,?,?,?,?,?,?,?)",
       args: [String(r.id), String(r.tenant_id), String(r.day), String(r.project), String(r.kind), String(r.title), (r.detail as string | null) ?? null, String(r.status), String(r.source), String(r.created_at)],
     });
+    const post = (r: Row, tenantId = OASIS) => db.execute({
+      sql: "INSERT INTO notification_log (id,tenant_id,agent,category,title,body,severity,bridge,delivered,detail,source,created_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
+      args: [String(r.id), tenantId, String(r.agent), String(r.category), String(r.title), String(r.body), "info", "bravo", 1, null, String(r.source), String(r.created_at)],
+    });
+    return { db, insert, post };
+  }
+
+  await check("the real SQL runs on the migration's table, reads only this workspace, and agrees with the code", async () => {
+    const { db, insert, post } = await realDb();
     for (const r of [
       item("done", "2026-11-25", "Creators imported", { project: "blyss" }),
       item("commit", "2026-11-24", "Olivet: checkout on the page (#12)", { project: "olivet" }),
@@ -260,15 +277,8 @@ async function main(): Promise<void> {
       item("done", "2026-11-25", "Another workspace's work", { tenant_id: OTHER }),
       item("needs_you", "2026-10-15", "Another workspace's open step", { tenant_id: OTHER }),
     ]) await insert(r);
-    for (const r of [
-      update("2026-11-26T01:30:00.000000+00:00", "Bravo update, UGC Phase 1 live"),
-      update("2026-11-26T02:00:00Z", "Bravo update, other tenant"),
-    ]) {
-      await db.execute({
-        sql: "INSERT INTO notification_log (id,tenant_id,agent,category,title,body,severity,bridge,delivered,detail,source,created_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
-        args: [String(r.id), String(r.title).includes("other tenant") ? OTHER : OASIS, String(r.agent), String(r.category), String(r.title), String(r.body), "info", "bravo", 1, null, String(r.source), String(r.created_at)],
-      });
-    }
+    await post(update("2026-11-26T01:30:00.000000+00:00", "Bravo update, UGC Phase 1 live"));
+    await post(update("2026-11-26T02:00:00Z", "Bravo update, other tenant"), OTHER);
     const r = await readWorkLog(db, OASIS, { window: "week", nowMs: Date.parse("2026-11-28T22:00:00Z") });
     assert.equal(r.notes, undefined, JSON.stringify(r.notes));
     assert.deepEqual(r.days, { from: "2026-11-22", to: "2026-11-28", zone: "America/Toronto" });
@@ -279,6 +289,34 @@ async function main(): Promise<void> {
     assert.deepEqual(r.session_updates.map((u) => [u.at, u.topic]), [["2026-11-25 20:30", "UGC Phase 1 live"]]);
     assert.doesNotMatch(JSON.stringify(r), /Another workspace|other tenant/);
     db.close();
+  });
+
+  await check("the read limits: a busy week keeps an old open needs-you, a busy today does not crowd out yesterday, a batch's commits go oldest first", async () => {
+    const { db, insert, post } = await realDb();
+    // 320 items in the week, more than the items read takes, and one step open since October.
+    for (let i = 0; i < 320; i += 1) await insert(item("done", "2026-11-27", `Busy item ${i}`, { source: `session:busy-${i}` }));
+    await insert(item("needs_you", "2026-10-02", "Open since October", { source: "session:october" }));
+    const busy = await readWorkLog(db, OASIS, { window: "week", nowMs: Date.parse("2026-11-28T22:00:00Z") });
+    assert.deepEqual(busy.projects[0].needs_you?.map((x) => x.title), ["Open since October"], "an old open step survives a busy window");
+    // 45 updates today and one yesterday: yesterday's window reads only yesterday's instants.
+    for (let i = 0; i < 45; i += 1) await post(update(new Date(Date.parse("2026-11-28T14:00:00Z") + i * 60_000).toISOString(), `Bravo update, today ${i}`));
+    await post(update("2026-11-27T20:00:00Z", "Bravo update, yesterday's note"));
+    const yesterday = await readWorkLog(db, OASIS, { window: "yesterday", nowMs: Date.parse("2026-11-28T22:00:00Z") });
+    assert.deepEqual(yesterday.session_updates.map((u) => u.topic), ["yesterday's note"]);
+    db.close();
+
+    // One commit run writes 81 commits with one created_at, newest first (git log order):
+    // the one that gives way at the cap is the oldest of them, not an arbitrary one.
+    const batch = await realDb();
+    const stamp = "2026-11-28T18:00:00.000000+00:00";
+    for (let i = 80; i >= 0; i -= 1) await batch.insert(item("commit", "2026-11-28", `Blyss Hub: commit ${String(i).padStart(2, "0")}`, { created_at: stamp, source: `commit:hub@c${i}` }));
+    const capped = await readWorkLog(batch.db, OASIS, { nowMs: Date.parse("2026-11-28T22:00:00Z") });
+    const titles = capped.projects[0].commits!.map((c) => c.title);
+    assert.equal(titles.length, WORK_LOG_MAX_ITEMS);
+    assert.equal(titles[0], "Blyss Hub: commit 80", "newest first, in the batch's own order");
+    assert.ok(!titles.includes("Blyss Hub: commit 00"), "the oldest commit of the batch gave way");
+    assert.deepEqual(capped.left_out, { commits: 1 });
+    batch.db.close();
   });
 
   if (failures) {

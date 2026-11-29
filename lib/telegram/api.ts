@@ -11,14 +11,17 @@ const HEADING = /^\s{0,3}(?:#{1,6}(?:\s+|$))+/;
 const CLOSING_HASHES = /\s+#+$/;
 const LIST_MARKER = /^(\s*)[-*]\s+/;
 const RULE = /^\s*([-*_])(?:\s*\1){2,}$/;
-const UNDERSCORE_BOLD = /(^|[^\w])__(?=[^\s_])([^\n]*?[^\s_])__(?=[^\w]|$)/g;
+// Bold is a PAIR of markers around words, so a glob ("src/**/*.ts"), a power ("2**10"),
+// a dunder file ("__init__.py") or a "__tests__" folder is left as it is.
+const STAR_BOLD = /(^|[^\w*])\*\*(?=[^\s*])(.+?)(?<=[^\s*])\*\*(?![\w*])/g;
+const UNDERSCORE_BOLD = /(^|[\s([{"'])__(?=[^\s_])(.+?)(?<=[^\s_])__(?=$|[\s)\]}"',:;!?]|\.(?!\w))/g;
 
 function plainPass(text: string): string {
   const lines: string[] = [];
   for (const raw of text.replace(/\r\n?/g, "\n").split("\n")) {
     // A fence marker line goes; the code between two of them stays.
     if (FENCE_MARKER.test(raw)) continue;
-    const line = raw.replace(/\s+$/, "").replace(/\*\*/g, "").replace(UNDERSCORE_BOLD, "$1$2").replace(/`/g, "");
+    const line = raw.replace(/\s+$/, "").replace(STAR_BOLD, "$1$2").replace(UNDERSCORE_BOLD, "$1$2").replace(/`/g, "");
     if (RULE.test(line)) {
       lines.push("");
     } else if (HEADING.test(line)) {
@@ -33,11 +36,13 @@ function plainPass(text: string): string {
 }
 
 /**
- * Markdown that slipped into a reply, as plain text: bold markers (** and paired
+ * Markdown that slipped into a reply, as plain text: paired bold markers (** and
  * __) and backticks go, a fence marker line goes but its code stays, a "#"
  * heading becomes a plain line after a blank one, a "- " or "* " item becomes
  * "• ", and 3+ newlines become 2. PURE and idempotent (it repeats until nothing
  * changes; every change removes a marker or shortens the text, so it ends).
+ * Code between fences is treated like any other line: a second pass could not
+ * tell it was ever fenced, and the prompt asks for no code on a phone anyway.
  *
  * The reply is still sent with no parse_mode: with HTML or MarkdownV2 one
  * malformed entity makes Telegram refuse the whole message, and the job then

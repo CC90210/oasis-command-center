@@ -56,9 +56,14 @@ async function main(): Promise<void> {
   });
 
   await check("identifiers, hashtags, arithmetic and lone symbols are left alone", () => {
-    for (const text of ["bravo__264_work_log", "C# and #1 priority", "5 * 3 = 15", "-5 degrees outside", "a_b_c and snake__case", "Price: $5 - $10", "*one star* stays", "#hashtag"]) {
+    for (const text of [
+      "bravo__264_work_log", "C# and #1 priority", "5 * 3 = 15", "-5 degrees outside", "a_b_c and snake__case", "Price: $5 - $10",
+      "*one star* stays", "#hashtag", "Globs like src/**/*.ts stay", "2**10 is 1024", "Fixed __init__.py and src/__tests__/a.ts",
+      "https://oasisai.work/automations?tab=log#recent", "**unpaired stays as typed",
+    ]) {
       assert.equal(telegramReplyText(text), text, text);
     }
+    assert.equal(telegramReplyText("This is __bold__. And **this**, too."), "This is bold. And this, too.", "paired bold still goes");
   });
 
   await check("the fixed no-computer replies come out exactly as written, so a saved one still matches (jobs.ts)", () => {
@@ -76,23 +81,33 @@ async function main(): Promise<void> {
     idempotent("**Done** today:\n- Shipped `work_log`\n```ts\nx\n```", "example");
     idempotent("__a__b__ and __c __d__ e__", "nested underscores");
     idempotent("# # double heading\n####### seven", "heading edge cases");
-    let seed = 11;
+    // xorshift32 on 32-bit integers. A multiplicative generator in doubles loses its
+    // low bits past 2^53 and then draws only every other token.
+    let seed = 0x2f6b9a1d;
     const rand = (n: number) => {
-      seed = (seed * 1103515245 + 12345) % 2147483648;
-      return seed % n;
+      seed ^= seed << 13;
+      seed ^= seed >>> 17;
+      seed ^= seed << 5;
+      return (seed >>> 0) % n;
     };
     const parts = ["**", "__", "_", "*", "`", "```", "```ts", "#", "## ", "- ", "* ", "---", "\n", "\n\n\n", "word ", "x", " ", "•", "✅", String.fromCodePoint(0x1f600), "C#", "\r\n"];
+    const drawn = new Set<number>();
     for (let run = 0; run < 600; run += 1) {
       let text = "";
       // Every third run is long enough to be cut at the Telegram limit.
       const target = run % 3 === 0 ? TELEGRAM_REPLY_MAX + rand(400) : rand(300);
-      while (text.length < target) text += parts[rand(parts.length)];
+      while (text.length < target) {
+        const i = rand(parts.length);
+        drawn.add(i);
+        text += parts[i];
+      }
       const out = idempotent(text, `run ${run}`);
       assert.ok(out.length <= TELEGRAM_REPLY_MAX, `run ${run}: ${out.length} characters`);
       assert.doesNotMatch(out, /[\uD800-\uDBFF]$/, `run ${run}: half an emoji at the end`);
       // Only a reply that was nothing but markup keeps it (see "only markup" above).
-      if (telegramPlainText(text).trim()) assert.doesNotMatch(out, /\*\*|`|\n{3,}/, `run ${run}: markup or 3+ newlines survived`);
+      if (telegramPlainText(text).trim()) assert.doesNotMatch(out, /`|\n{3,}/, `run ${run}: a backtick or 3+ newlines survived`);
     }
+    assert.equal(drawn.size, parts.length, "every kind of markup was mixed in");
   });
 
   await check("the reply is still sent with no parse_mode, as the plain text", async () => {
