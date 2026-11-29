@@ -79,6 +79,12 @@ function scoring() {
   const salon = scoreFacts(facts({}, [check("click_to_call", "yes"), check("contact_form", "yes"), check("online_booking", "no"), check("live_chat", "yes")]));
   assert.ok(salon.fixes.some((f) => f.key === "online_booking"), "a service business still is");
   assert.equal(salon.pillars.find((p) => p.key === "conversion")!.score, 70);
+  // Only a site BUILT ON a store platform is a store: a plumber with a Shopify Buy Button still books jobs.
+  const buyButton: SiteCheck = { key: "platform", status: "yes", detail: "The site is built on WordPress, and shows signs of Shopify.", found: ["WordPress", "Shopify"], evidence: null };
+  const plumber = scoreFacts(facts({}, [buyButton, check("click_to_call", "yes"), check("contact_form", "yes"), check("online_booking", "no"), check("live_chat", "yes")]));
+  assert.ok(plumber.fixes.some((f) => f.key === "online_booking"), "signs of a store platform are not a store");
+  const woo: SiteCheck = { key: "platform", status: "yes", detail: "The site is built on WordPress and WooCommerce.", found: ["WordPress", "WooCommerce"], evidence: null };
+  assert.ok(!scoreFacts(facts({}, [woo, check("online_booking", "no"), check("click_to_call", "yes")])).fixes.some((f) => f.key === "online_booking"), "a WooCommerce store is a store");
 
   // An unread site has no score at all, not 0/100, and the narrative says so.
   const unread = facts({ site: { unread: "no_answer", pages_read: 0, notes: [], https_served: false, response_ms: null, html_kb: null }, signals: null }, []);

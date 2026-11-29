@@ -80,9 +80,14 @@ function pillar(
 /** Store platforms the site check can name (lib/ai-audit/site-checks.ts, the "platform" check's `found`). */
 const STORE_PLATFORM = /shopify|bigcommerce|woocommerce|magento|prestashop|ecwid|wix stores|squarespace commerce|lightspeed|shopware|volusion|opencart/i;
 
-/** The site is an online store: it is built on a store platform. */
+/**
+ * The site is an online store: it is BUILT ON a store platform (two kinds of sign, the check's "is built
+ * on" words), not merely showing signs of one: a plumber's site with a Shopify Buy Button still books jobs.
+ */
 export function sellsOnline(facts: ScanFacts): boolean {
-  return facts.checks.some((c) => c.key === "platform" && c.found.some((f) => STORE_PLATFORM.test(f)));
+  const platform = facts.checks.find((c) => c.key === "platform" && c.status === "yes");
+  const built = platform?.detail.match(/\bis built on ([^.,]+)/)?.[1] ?? "";
+  return STORE_PLATFORM.test(built);
 }
 
 /** The claim panel's promise, true to the report above it: no "three fixes" when none were priced. */

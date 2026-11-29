@@ -323,11 +323,11 @@ async function main() {
     const by = new Map(res.map((c) => [c.key, c]));
     for (const k of ["click_to_call", "email_link", "contact_form", "social_links", "meta_description"] as const) {
       assert.equal(by.get(k)?.status, "unknown", k);
-      assert.equal(by.get(k)?.detail, "Not found in what was read, but only the first 600 KB of the home page was read, so it may be in the rest.");
+      assert.equal(by.get(k)?.detail, "Not found in what was read, but the home page is too long to read whole (600 KB) and only part of it was read, so it may be in the rest.");
     }
     assert.equal(by.get("title")?.status, "yes", "what was found is still found");
     assert.equal(by.get("mobile_viewport")?.status, "yes");
-    assert.match(by.get("html_size")?.detail ?? "", /600 KB or more/);
+    assert.match(by.get("html_size")?.detail ?? "", /at least 600 KB/);
     const b = briefMod.assembleBrief({ builtAt: BUILT, business: { name: "Acme", type: "local_service" }, form: null, site: { target: acme, checks: res, pagesRead: 1, notes: [] } });
     assert.ok(!b.facts.some((f) => f.id === "site:click_to_call" || f.id === "site:social_links"), "an absence in a cut-off page is not a fact");
     assert.ok(!b.hypotheses.some((h) => h.id === "no-tap-to-call"));
@@ -672,12 +672,21 @@ async function main() {
     const checks = checksMod.runSiteChecks({ pages: [r.page], https: { served: true, httpRedirects: true }, sitemap: null });
     assert.equal(checks.find((c) => c.key === "click_to_call")?.status, "yes", "tap-to-call is found, not 'not known'");
     // A style the read cut off before it closed is cut at its tag; text is never kept from inside CSS.
-    assert.equal(fetchMod.slimHtml(`<p>a</p><style>b{} <p>c</p>`), "<p>a</p><style>");
+    assert.equal(fetchMod.slimHtml(`<p>a</p><style>b{} <p>c</p>`, true), "<p>a</p><style>");
     assert.equal(fetchMod.slimHtml(`<STYLE type="text/css">x</STYLE><p>y</p>`), `<STYLE type="text/css"></STYLE><p>y</p>`);
     // Inline SVG is emptied too; the link around an icon stays (social profiles are read from it).
     assert.equal(fetchMod.slimHtml(`<a href="https://instagram.com/acme"><svg viewBox="0 0 24 24"><path d="M1 2L3 4"/></svg></a>`), `<a href="https://instagram.com/acme"><svg viewBox="0 0 24 24"></svg></a>`);
-    assert.equal(fetchMod.slimHtml(`<p>a</p><svg><path d="M1`), "<p>a</p><svg>", "an icon the read cut off is cut at its tag");
-    assert.equal(fetchMod.slimHtml(`<style>x</style><p>a</p><svg>y`), "<style></style><p>a</p><svg>", "both kinds at once");
+    assert.equal(fetchMod.slimHtml(`<p>a</p><svg><path d="M1`, true), "<p>a</p><svg>", "an icon the read cut off is cut at its tag");
+    assert.equal(fetchMod.slimHtml(`<style>x</style><p>a</p><svg>y`, true), "<style></style><p>a</p><svg>", "both kinds at once");
+    assert.equal(fetchMod.slimHtml(`<svg><style>.a{}</style><path/></svg><p>b</p>`), "<svg></svg><p>b</p>", "a style inside an icon goes with it");
+    // On a page read whole, an opener with no closer is a stray "<svg" (in a script, say): nothing after it is lost.
+    assert.equal(fetchMod.slimHtml(`<script>el.innerHTML = "<svg";</script><a href="tel:1">Call</a>`), `<script>el.innerHTML = "<svg";</script><a href="tel:1">Call</a>`);
+    assert.equal(fetchMod.slimHtml(`<svg-icon name="x"></svg-icon><p>c</p><svg>d</svg>`), `<svg-icon name="x"></svg-icon><p>c</p><svg></svg>`, "a custom element is not an svg");
+    // Thousands of unclosed openers stay fast (a regex scanned to the end once per opener).
+    const hostile = `${"<svg ".repeat(150_000)}tail`;
+    const started = Date.now();
+    assert.equal(fetchMod.slimHtml(hostile), hostile, "a whole page keeps everything");
+    assert.ok(Date.now() - started < 1_500, `slimHtml took ${Date.now() - started} ms on 150,000 unclosed openers`);
     // blyssofficial.com's About page: 1.2 MB, 711 KB of it one illustration, the contact link after it.
     const art = `<svg viewBox="0 0 900 900">${`<path d="M${"1 2 ".repeat(40)}Z"/>`.repeat(4_400)}</svg>`;
     const about = `<html><head><title>About</title></head><body>${art}<p>Questions? <a href="tel:+17055550100">Call us</a></p></body></html>`;

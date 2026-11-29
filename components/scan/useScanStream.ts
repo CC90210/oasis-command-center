@@ -17,6 +17,8 @@ const POLL_MS = 2_000;
 const MAX_STREAM_FAILURES = 3;
 /** The route's page size (app/api/scan/[id]/route.ts): a full page means more are waiting. */
 const POLL_EVENTS_PAGE = 200;
+/** After the scan is over, reads go on this often until one brings nothing new. */
+const END_POLL_MS = 1_500;
 
 export type ScanStream = {
   scan: ScanView | null;
@@ -75,6 +77,7 @@ export function useScanStream(scanId: string | null): ScanStream {
     // A read that fails is tried again (backing off to 10 s) while the scan is unfinished; the
     // visitor is told only after a few misses in a row, and the message clears when a read lands.
     let misses = 0;
+    let quietAfterEnd = 0;
     let polling = false;
     const schedule = (ms: number) => {
       if (timer) clearTimeout(timer);
@@ -108,6 +111,9 @@ export function useScanStream(scanId: string | null): ScanStream {
         // A full page of lines means more are waiting: read on at once, even past the scan's end.
         if (fresh.length >= POLL_EVENTS_PAGE) schedule(0);
         else if (!over(data.scan)) schedule(POLL_MS);
+        // The scan's last lines ("Report ready", the walk's last picture) can land just after its status
+        // turns done: read on until a read brings nothing new, as the stream waits END_QUIET_MS.
+        else if (fresh.length > 0 || quietAfterEnd++ < 1) schedule(END_POLL_MS);
       } finally {
         polling = false;
       }

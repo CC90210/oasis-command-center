@@ -192,6 +192,12 @@ const PLATFORM: ReadonlyArray<readonly [name: string, signs: readonly RegExp[]]>
   ["HubSpot CMS", [/\bhs-sites\.com/i, /hubspotusercontent/i]],
   ["Framer", [/framerusercontent\.com/i]],
   ["BigCommerce", [/cdn\d{0,3}\.bigcommerce\.com/i]],
+  // Store engines, each with two kinds of sign, so a store is told apart from a site that only links to one
+  // (lib/site-scan/score.ts sellsOnline, and the matching engine's commerce rule, read "built on" from here).
+  ["WooCommerce", [/\/wp-content\/plugins\/woocommerce\//i, /\bwoocommerce-(?:page|cart|checkout|no-js)\b|\bwc_add_to_cart_params\b|\bwc-cart-fragments\b/i]],
+  ["Magento", [/\/static\/(?:version\d+\/)?frontend\//i, /\bdata-mage-init\b|\bMagento_[A-Z][A-Za-z]+\//]],
+  ["PrestaShop", [/\bvar\s+prestashop\s*=/i, /\/modules\/ps_[a-z_]+\//i]],
+  ["Ecwid", [/app\.ecwid\.com\/script\.js/i, /\bxProductBrowser\s*\(|\bEcwid\.OnAPILoaded\b/]],
   ["Drupal", [/\/sites\/default\/files\//i]],
   ["Next.js", [/\/_next\/static\//i]],
 ];
@@ -580,7 +586,7 @@ export function decodeEntities(s: string): string {
   return s
     .replace(/&#(\d{1,7});/g, (_, d: string) => fromCodePoint(Number(d)))
     .replace(/&#x([0-9a-f]{1,6});/gi, (_, h: string) => fromCodePoint(parseInt(h, 16)))
-    .replace(/&([A-Za-z][A-Za-z0-9]{1,7});/g, (whole, name: string) => NAMED_ENTITIES[name] ?? whole)
+    .replace(/&([A-Za-z][A-Za-z0-9]{1,7});/g, (whole, name: string) => (Object.prototype.hasOwnProperty.call(NAMED_ENTITIES, name) ? NAMED_ENTITIES[name] : whole))
     .replace(/&quot;/g, '"')
     .replace(/&apos;/g, "'")
     .replace(/&nbsp;/g, " ")
@@ -874,7 +880,9 @@ export function runSiteChecks(input: {
   const checks: SiteCheck[] = [];
 
   // Why a "no" cannot be said, when it cannot: part of a page was not read...
-  const cutAt = (p: PageSnapshot | undefined) => (p ? `only the first ${kb(p.bytes)} of ${p === home ? "the home page" : p.finalUrl} was read` : null);
+  // A cut page may have been downloaded whole and its text cut, or downloaded in part: "only part" is
+  // true of both, where "only the first 1.1 MB" was not (the page is 1.1 MB, all of it downloaded).
+  const cutAt = (p: PageSnapshot | undefined) => (p ? `${p === home ? "the home page" : p.finalUrl} is too long to read whole (${kb(p.bytes)}) and only part of it was read` : null);
   const homeCut = cutAt(home.truncated ? home : undefined);
   const anyCut = cutAt(pages.find((p) => p.truncated));
   // For what a visitor acts on (a phone or email link, a form, booking, a social profile), a cut product,
@@ -995,7 +1003,7 @@ export function runSiteChecks(input: {
   checks.push({
     key: "html_size",
     status: "yes",
-    detail: `The home page's HTML is ${kb(home.bytes)}${home.truncated ? " or more (reading stopped at the limit)" : ""}. Images and scripts are not counted.`,
+    detail: `The home page's HTML is ${home.truncated ? "at least " : ""}${kb(home.bytes)}. Images and scripts are not counted.`,
     found: [],
     evidence: { url: home.finalUrl, excerpt: `${home.bytes} bytes` },
   });
@@ -1013,9 +1021,22 @@ export function runSiteChecks(input: {
  * A policy or legal page is never a buyer's next page. "terms-of-service" matched "service" and
  * was read as the services page (blyssofficial.com, 2026-11-28): its H1 became the business's
  * headline and the state consumer-affairs phone number in its fine print became the business's
- * phone. Narrow on purpose: a law firm's "/legal-services" and an accountant's "/tax-returns" stay.
+ * phone. Narrow on purpose, path segment by segment and the link text as a whole: a fence company's
+ * "/privacy-fences", a bakery's "/cookies", a broker's "/insurance-policies", a law firm's
+ * "/legal-services" and an accountant's "/tax-returns" are all real pages to read.
  */
-export const LEGAL_PAGE = /\b(?:terms(?:[-_ ](?:of|and)[-_ ][a-z]+)?|privacy|(?:refund|return|shipping|cookie)s?[-_ ]polic(?:y|ies)|policies|disclaimer|cookies|gdpr|ccpa|imprint|impressum|legal[-_ ](?:notice|information))\b/i;
+const LEGAL_SEGMENT = /^(?:privacy|terms|tos|legal|disclaimer|imprint|impressum|gdpr|ccpa|(?:privacy|cookie|refund|returns?|shipping|terms)[-_](?:policy|policies|notice|statement)|terms[-_](?:of[-_](?:service|use|sale)|and[-_]conditions)|legal[-_](?:notice|information|mentions)|mentions[-_]legales)$/i;
+const LEGAL_TEXT = /^(?:privacy(?: (?:policy|notice|statement))?|terms(?: of (?:service|use|sale)| (?:and|&) conditions)?|(?:refund|returns?|shipping|cookie) polic(?:y|ies)|cookie (?:settings|preferences)|legal(?: notice)?|disclaimer|imprint|impressum|accessibility statement)$/i;
+
+export function isLegalPage(pathname: string, text: string): boolean {
+  let path = pathname;
+  try {
+    path = decodeURIComponent(pathname);
+  } catch {
+    // a malformed escape: read the path as written
+  }
+  return path.split("/").some((seg) => LEGAL_SEGMENT.test(seg)) || LEGAL_TEXT.test(text.replace(/\s+/g, " ").trim());
+}
 
 /** One page of many of its kind (a product, a collection, a blog post), built on the home page's template. */
 const ITEM_PATH = /\/(?:products?|collections?|shop|store|items?|blogs?|news|posts?|articles?)(?:\/|$)/i;
@@ -1034,7 +1055,7 @@ export function pagesToRead(home: PageSnapshot, sameSite: (u: URL) => boolean, m
     ["contact", /contact|get-in-touch|reach-us/i],
     ["booking", /book|booking|appointment|schedule|reserve|reservation/i],
     // A shop's catalogue is its services page: what it sells, in its own words.
-    ["services", /service|what-we-do|treatments|menu|offerings|\/collections?(?:\/|$)|\bshop\b|catalog/i],
+    ["services", /service|what-we-do|treatments|menu|offerings|\/collections?(?:\/|\s|$)|\bshop\b|catalog/i],
     ["pricing", /pric|rates|fees|packages|plans|quote|estimate/i],
     ["about", /about|team|our-story|who-we-are/i],
     ["faq", /faq|questions/i],
@@ -1058,7 +1079,7 @@ export function pagesToRead(home: PageSnapshot, sameSite: (u: URL) => boolean, m
     if (key.length > MAX_URL_CHARS) continue;
     if (seen.has(key)) continue;
     const text = `${u.pathname} ${link.text}`;
-    if (LEGAL_PAGE.test(text)) continue;
+    if (isLegalPage(u.pathname, link.text)) continue;
     const kind = kinds.find(([, re]) => re.test(text));
     if (!kind) continue;
     seen.add(key);

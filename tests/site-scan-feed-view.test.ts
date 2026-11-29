@@ -129,6 +129,11 @@ assert.equal(twice.score.summary, "91 out of 100", "the newest score stands");
 assert.equal(twice.score.events.filter((e) => fixOf(e)).length, 0, "the first read's fixes go with its score");
 assert.deepEqual(liveCounts(reread).checks, 3);
 
+// ---- the first reader turned away, a real browser read it: the scan did not stop (review, 2026-11-29) ----
+const turnedAway = [ev("page", "Read robots.txt", { kind: "robots_txt", status: 200 }), ev("error", "The site turned the reader away (403)"), ...reread.slice(15)];
+assert.ok(!chaptersOf(turnedAway).some((c) => c.key === "error"), "a re-read that checked the site supersedes the first read's error");
+assert.ok(chaptersOf([ev("page", "x", { kind: "robots_txt", status: 200 }), ev("error", "The site could not be read from here")]).some((c) => c.key === "error"), "an error nothing read after still stands");
+
 // ---- the rail while the screen is behind the server (a replay) ---------------------------------------
 const final = SCAN_STAGES.map((key) => ({ key, title: STAGE_TITLES[key], state: (key === "prospects" || key === "email" ? "skipped" : "done") as "done" | "skipped" }));
 const early = stagesSeen(feed.slice(0, 6), final);

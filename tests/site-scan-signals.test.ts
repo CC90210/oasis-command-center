@@ -5,7 +5,7 @@
  */
 import assert from "node:assert/strict";
 import { extractSignals, tidyName } from "../lib/site-scan/signals";
-import { decodeEntities, LEGAL_PAGE, pagesToRead, runSiteChecks, type PageSnapshot } from "../lib/ai-audit/site-checks";
+import { decodeEntities, isLegalPage, pagesToRead, runSiteChecks, type PageSnapshot } from "../lib/ai-audit/site-checks";
 
 function page(url: string, html: string, status = 200): PageSnapshot {
   return { url, finalUrl: url, status, contentType: "text/html", html, bytes: html.length, ms: 300, truncated: false };
@@ -136,6 +136,12 @@ assert.equal(decodeEntities("Contact &ndash; blyss"), "Contact – blyss");
 assert.equal(decodeEntities("Caf&eacute; &Eacute;t&eacute; &hellip; &rsquo;"), "Café Été … ’");
 assert.equal(decodeEntities("&amp;ndash;"), "&ndash;", "an escaped ampersand stays text, as before");
 assert.equal(decodeEntities("Fish &chips; &bogus;"), "Fish &chips; &bogus;", "an unknown name is left as written");
+assert.equal(decodeEntities("&toString; &valueOf;"), "&toString; &valueOf;", "an object's own methods are not entities");
+
+// Store engines are named, so a store is judged as one (lib/site-scan/score.ts sellsOnline).
+const WOO = `<html><head><title>Fleur Shop</title><link rel="stylesheet" href="/wp-content/plugins/woocommerce/assets/css/woocommerce.css"><script src="/wp-includes/js/jquery/jquery.min.js"></script></head><body class="home woocommerce-page"><a href="/shop">Shop</a></body></html>`;
+const wooChecks = runSiteChecks({ pages: [page("https://fleur.example/", WOO)], https: { served: true, httpRedirects: true }, sitemap: null });
+assert.match(wooChecks.find((c) => c.key === "platform")?.detail ?? "", /is built on WordPress and WooCommerce/);
 
 // 2. "terms-of-service" matched "service" and was read as the services page: its H1 became the headline
 // and the California consumer-affairs number in its fine print became the business's phone.
@@ -150,12 +156,19 @@ assert.deepEqual(
   [["contact", "/pages/contact"], ["services", "/collections/shop-all"], ["about", "/pages/about-us"]],
   "no policy page is read; a shop's catalogue is its services page",
 );
-for (const legal of ["/pages/terms-of-service", "/policies/refund-policy", "/privacy-policy", "/terms", "/pages/shipping-policy", "/cookies"]) {
-  assert.ok(LEGAL_PAGE.test(`${legal} x`), `${legal} is a legal page`);
+for (const legal of ["/pages/terms-of-service", "/policies/refund-policy", "/privacy-policy", "/terms", "/pages/shipping-policy", "/privacy", "/legal/terms-and-conditions", "/cookie-policy"]) {
+  assert.ok(isLegalPage(legal, "x"), `${legal} is a legal page`);
 }
-for (const service of ["/legal-services", "/services/tax-returns", "/practice-areas", "/our-services", "/workshop-classes"]) {
-  assert.ok(!LEGAL_PAGE.test(`${service} x`), `${service} is not a legal page`);
+for (const [text] of [["Privacy Policy"], ["Terms of Service"], ["Refund policy"], ["Terms & Conditions"]]) {
+  assert.ok(isLegalPage("/pages/x", text), `"${text}" is a legal link`);
 }
+// Real pages that only share a word with a legal one (review, 2026-11-29): a fence company, a bakery, a broker.
+for (const service of ["/legal-services", "/services/tax-returns", "/practice-areas", "/our-services", "/workshop-classes", "/privacy-fences", "/products/privacy-glass", "/cookies", "/insurance-policies", "/policies"]) {
+  assert.ok(!isLegalPage(service, "Our services"), `${service} is not a legal page`);
+}
+assert.ok(!isLegalPage("/cookies", "Cookies"), "a bakery's cookies are not a cookie notice");
+const shopAll = pagesToRead(page("https://shop.ca/", `<html><body><a href="/collections">All products</a></body></html>`), () => true);
+assert.deepEqual(shopAll.map((p) => [p.kind, new URL(p.url).pathname]), [["services", "/collections"]], "a bare /collections link is the catalogue");
 const lawFirm = pagesToRead(page("https://law.example/", `<html><body><a href="/legal-services">Legal services</a><a href="/terms">Terms</a></body></html>`), () => true);
 assert.deepEqual(lawFirm.map((p) => new URL(p.url).pathname), ["/legal-services"], "a law firm's services page is still read");
 

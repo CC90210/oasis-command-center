@@ -130,13 +130,17 @@ function feedKey(e: ScanEvent): string | null {
 export function latestFeed(events: readonly ScanEvent[]): ScanEvent[] {
   const last = new Map<string, number>();
   let lastTotal = -1;
+  let lastCheck = -1;
   events.forEach((e, i) => {
     const k = feedKey(e);
     if (k) last.set(k, e.id);
     if (e.kind === "score" && e.data && "total" in e.data) lastTotal = i;
+    if (e.kind === "check") lastCheck = i;
   });
   return events.filter((e, i) => {
     if (e.kind === "score") return lastTotal < 0 || i >= lastTotal;
+    // The site turned the first reader away, then a real browser read and checked it: the scan did not stop.
+    if (e.kind === "error") return i > lastCheck;
     const k = feedKey(e);
     return k === null || last.get(k) === e.id;
   });

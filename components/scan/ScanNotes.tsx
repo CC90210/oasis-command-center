@@ -43,6 +43,12 @@ export function ScanNotes({ events, live, now, quietFor, finishedIn, className =
   // A live scan follows its newest line; a finished one (a shared link) opens at the start of the
   // story, so lines only pull the view down while the scan is live. A replay follows again.
   const [pinned, setPinned] = useState(true);
+  // Lines were shown while the scan was live (this visitor watched it, or a replay): its last lines,
+  // landing as it ends, are followed too. A permalink opened finished never was, and stays at the top.
+  const watched = useRef(false);
+  useEffect(() => {
+    if (live && events.length > 0) watched.current = true;
+  }, [live, events.length]);
   useEffect(() => {
     if (live) setPinned(true);
   }, [live]);
@@ -52,7 +58,7 @@ export function ScanNotes({ events, live, now, quietFor, finishedIn, className =
 
   useEffect(() => {
     const el = scroller.current;
-    if (el && pinned && live) el.scrollTop = el.scrollHeight;
+    if (el && pinned && (live || watched.current)) el.scrollTop = el.scrollHeight;
   }, [events.length, pinned, live]);
 
   return (
