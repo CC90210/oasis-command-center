@@ -29,9 +29,12 @@ function Stat({ label, value }: { label: string; value: string }) {
 
 export function LiveWorkspace({ scan, events, finished, wasFinished, stopped = false }: { scan: ScanView | null; events: ScanEvent[]; finished: boolean; wasFinished: boolean; stopped?: boolean }) {
   const [replay, setReplay] = useState(0);
-  const shownCount = usePacedCount(events.length, wasFinished && replay === 0, replay);
+  // Lines wait for the scan's first state: the stream sends a permalink's lines before it, and they
+  // must not be paced (and followed down the notes) as if this visitor were watching the scan run.
+  const total = scan ? events.length : 0;
+  const shownCount = usePacedCount(total, wasFinished && replay === 0, replay);
   const shown = events.slice(0, shownCount);
-  const catching = shownCount < events.length;
+  const catching = shownCount < total;
   // `stopped`: the scan cannot be followed (an expired link): never drawn as still working.
   const live = !stopped && (!finished || catching);
   const failed = scan?.status === "failed";

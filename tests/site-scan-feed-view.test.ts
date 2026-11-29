@@ -13,6 +13,7 @@ import {
   CHECK_GROUPS,
   fixOf,
   groupOfCheck,
+  latestFeed,
   liveCounts,
   nowLine,
   shotsOf,
@@ -133,6 +134,39 @@ assert.deepEqual(liveCounts(reread).checks, 3);
 const turnedAway = [ev("page", "Read robots.txt", { kind: "robots_txt", status: 200 }), ev("error", "The site turned the reader away (403)"), ...reread.slice(15)];
 assert.ok(!chaptersOf(turnedAway).some((c) => c.key === "error"), "a re-read that checked the site supersedes the first read's error");
 assert.ok(chaptersOf([ev("page", "x", { kind: "robots_txt", status: 200 }), ev("error", "The site could not be read from here")]).some((c) => c.key === "error"), "an error nothing read after still stands");
+
+// ---- while a browser is still reading a site that turned the Worker away (review round 2, 2026-11-29) ---
+// Tier 0 says it could not read the site and gives no score, then hands the read to a real browser: until
+// the scan is over that is a step, not "The scan stopped" with "too little could be read".
+const handoff = [
+  ev("page", "Read robots.txt", { kind: "robots_txt", status: 200 }),
+  ev("error", "The site turned the reader away (403)"),
+  ev("score", "Too little of the site could be read from outside to give a score", { total: null }),
+  ev("note", "This site turns away our first reader, so a real browser on another network is opening it instead"),
+];
+assert.deepEqual(chaptersOf(handoff, false).map((c) => c.key), ["read"], "no stop and no empty score while the browser reads");
+assert.deepEqual(chaptersOf(handoff, true).map((c) => c.key), ["read", "score", "error"], "a scan that ended there says so");
+assert.equal(nowLine(handoff, "Measuring site health"), "This site turns away our first reader, so a real browser on another network is opening it instead");
+const handoffDone = [...handoff, ...reread.slice(15)];
+assert.deepEqual(chaptersOf(handoffDone, false).map((c) => c.key), ["read", "checks", "score"], "the browser's read fills the story in");
+assert.deepEqual(chaptersOf(handoffDone, true).map((c) => c.key), ["read", "checks", "score"], "and the chapters do not move when it ends");
+assert.equal(Object.fromEntries(chaptersOf(handoffDone, false).map((c) => [c.key, c])).score.summary, "91 out of 100");
+assert.equal(latestFeed(handoff, false).length, 2, "the robots line and the note stay");
+
+// ---- a matching job claimed twice (a runner restart) says its findings again: they count once ------------
+const match1 = [
+  ev("geo", "Located the business in Collingwood, Canada", { lat: 44.5, lon: -80.2, locality: "Collingwood" }, "runner"),
+  ev("segment", "Buyer segment: Homeowners, 79% fit", { key: "homeowners", label: "Homeowners", fit: 79 }, "runner"),
+  ev("competitor", "Found a competitor 2.0 km away: Acme", { name: "Acme", distance_km: 2, bearing_deg: 90 }, "runner"),
+  ev("competitor", "Found a competitor 5.1 km away: Acme", { name: "Acme", distance_km: 5.1, bearing_deg: 200 }, "runner"),
+  ev("prospect", "Sample prospect in Barrie: Bay Realty (homeowners)", { name: "Bay Realty", segment: "Homeowners", locality: "Barrie" }, "runner"),
+  ev("email", "Drafted a first email to Bay Realty", { to: "Bay Realty", subject: "Hi" }, "runner"),
+];
+const claimedTwice = [...match1, ...match1.map((e) => ev(e.kind, e.text, e.data, "runner"))];
+const matchOnce = Object.fromEntries(chaptersOf(claimedTwice).map((c) => [c.key, c])).match;
+assert.equal(matchOnce.events.length, match1.length, "each finding once, the newest telling");
+assert.equal(matchOnce.events.filter((e) => e.kind === "competitor").length, 2, "two branches of one chain are two competitors");
+assert.equal(liveCounts(claimedTwice).matched, 3, "two competitors and one prospect, not six");
 
 // ---- the rail while the screen is behind the server (a replay) ---------------------------------------
 const final = SCAN_STAGES.map((key) => ({ key, title: STAGE_TITLES[key], state: (key === "prospects" || key === "email" ? "skipped" : "done") as "done" | "skipped" }));

@@ -52,7 +52,7 @@ export function ScanNotes({ events, live, now, quietFor, finishedIn, className =
   useEffect(() => {
     if (live) setPinned(true);
   }, [live]);
-  const chapters = chaptersOf(events);
+  const chapters = chaptersOf(events, !live);
   const lastFinding = [...events].reverse().find((e) => e.kind !== "note");
   const activeKey = live && lastFinding && lastFinding.kind !== "note" ? CHAPTER_OF[lastFinding.kind] : undefined;
 

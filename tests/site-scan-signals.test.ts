@@ -142,6 +142,23 @@ assert.equal(decodeEntities("&toString; &valueOf;"), "&toString; &valueOf;", "an
 const WOO = `<html><head><title>Fleur Shop</title><link rel="stylesheet" href="/wp-content/plugins/woocommerce/assets/css/woocommerce.css"><script src="/wp-includes/js/jquery/jquery.min.js"></script></head><body class="home woocommerce-page"><a href="/shop">Shop</a></body></html>`;
 const wooChecks = runSiteChecks({ pages: [page("https://fleur.example/", WOO)], https: { served: true, httpRedirects: true }, sitemap: null });
 assert.match(wooChecks.find((c) => c.key === "platform")?.detail ?? "", /is built on WordPress and WooCommerce/);
+const platformOf = (url: string, html: string) =>
+  runSiteChecks({ pages: [page(url, html)], https: { served: true, httpRedirects: true }, sitemap: null }).find((c) => c.key === "platform")?.detail ?? "";
+// Review round 2 (2026-11-29). WooCommerce marks every page of a site it is active on: a studio selling a
+// few passes is not a store until its page shows a shop (products, a cart, a link into the store).
+const WOO_STUDIO = `<html><head><title>Flow Yoga</title><link rel="stylesheet" href="/wp-content/plugins/woocommerce/assets/css/woocommerce-layout.css"><script src="/wp-includes/js/jquery/jquery.min.js"></script><script>var wc_add_to_cart_params = {"ajax_url":"/wp-admin/admin-ajax.php"};</script></head><body class="home woocommerce-no-js"><a href="/classes">Classes</a><a href="/book">Book a class</a></body></html>`;
+assert.match(platformOf("https://flow.example/", WOO_STUDIO), /is built on WordPress, and shows signs of WooCommerce/, "the plugin alone is a sign, not a store");
+const WOO_LOOP = `<html><head><title>Fleur</title><link rel="stylesheet" href="/wp-content/plugins/woocommerce/assets/css/woocommerce.css"><script src="/wp-includes/js/jquery/jquery.min.js"></script></head><body class="home woocommerce-no-js"><ul class="products"><li class="product"><a href="https://fleur.example/product/peony-bunch/"><h2 class="woocommerce-loop-product__title">Peony bunch</h2></a><a href="?add-to-cart=12" class="button add_to_cart_button">Add to cart</a></li></ul></body></html>`;
+assert.match(platformOf("https://fleur.example/", WOO_LOOP), /is built on WordPress and WooCommerce/, "products on the page make it a store");
+const WOO_CART = `<html><head><link rel="stylesheet" href="/wp-content/plugins/woocommerce/assets/css/woocommerce.css"><script src="/wp-includes/js/wp-embed.min.js"></script></head><body class="home woocommerce-no-js"><a class="cart-contents" href="https://fleur.example/cart/">Cart</a></body></html>`;
+assert.match(platformOf("https://fleur.example/", WOO_CART), /is built on WordPress and WooCommerce/, "a header cart makes it a store");
+// BigCommerce: its CDN's files and its Stencil template (both on every storefront checked 2026-11-29:
+// mountaincrestgardens.com, acinfinity.com, garrettpopcorn.com ...). BigCommerce's own site has the CDN only.
+const BC_STORE = `<html><head><title>Succulents</title><meta name='platform' content='bigcommerce.stencil' /><link href="https://cdn11.bigcommerce.com/s-a1b2c3/stencil/9f/css/theme-9f.css" rel="stylesheet"></head><body><script>var BCData = {};</script></body></html>`;
+assert.match(platformOf("https://garden.example/", BC_STORE), /is built on BigCommerce/);
+const BC_VENDOR = `<html><head><title>BigCommerce</title><link rel="preconnect" href="https://cdn11.bigcommerce.com"><script src="/_next/static/chunks/main.js"></script></head><body><h1>Commerce, made simple</h1></body></html>`;
+assert.match(platformOf("https://www.bigcommerce.example/", BC_VENDOR), /shows signs of[^.]*BigCommerce/);
+assert.doesNotMatch(platformOf("https://www.bigcommerce.example/", BC_VENDOR), /built on[^.]*BigCommerce/);
 
 // 2. "terms-of-service" matched "service" and was read as the services page: its H1 became the headline
 // and the California consumer-affairs number in its fine print became the business's phone.
@@ -171,6 +188,15 @@ const shopAll = pagesToRead(page("https://shop.ca/", `<html><body><a href="/coll
 assert.deepEqual(shopAll.map((p) => [p.kind, new URL(p.url).pathname]), [["services", "/collections"]], "a bare /collections link is the catalogue");
 const lawFirm = pagesToRead(page("https://law.example/", `<html><body><a href="/legal-services">Legal services</a><a href="/terms">Terms</a></body></html>`), () => true);
 assert.deepEqual(lawFirm.map((p) => new URL(p.url).pathname), ["/legal-services"], "a law firm's services page is still read");
+// Review round 2: a legal phrase inside a longer name, or before a file extension, is still a legal page.
+for (const legal of ["/website-terms-of-service", "/booking-terms-and-conditions", "/terms-of-service.html", "/privacy-policy.php", "/en/legal-notice.aspx", "/store-refund-policy"]) {
+  assert.ok(isLegalPage(legal, "x"), `${legal} is a legal page`);
+}
+assert.ok(isLegalPage("/pages/x", "Terms of Service & Privacy"), "a link naming two legal pages is legal");
+assert.ok(isLegalPage("/pages/x", "Privacy policy and cookies"), "a legal phrase can lead a longer link");
+assert.ok(!isLegalPage("/pages/x", "Privacy fences and gates"), "one legal word leading a link is not enough");
+const studioTerms = pagesToRead(page("https://studio.example/", `<html><body><a href="/website-terms-of-service">Website Terms of Service</a><a href="/our-services">Services</a></body></html>`), () => true);
+assert.deepEqual(studioTerms.map((p) => new URL(p.url).pathname), ["/our-services"], "a terms page with a longer name is never the services page");
 
 // 3. The headline is the home page's own: another page's H1 is that page's title, and a home H1 that
 // only repeats the name gives way to the description.

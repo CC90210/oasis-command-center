@@ -191,10 +191,18 @@ const PLATFORM: ReadonlyArray<readonly [name: string, signs: readonly RegExp[]]>
   ["Weebly", [/\bweebly\.com/i, /editmysite\.com/i]],
   ["HubSpot CMS", [/\bhs-sites\.com/i, /hubspotusercontent/i]],
   ["Framer", [/framerusercontent\.com/i]],
-  ["BigCommerce", [/cdn\d{0,3}\.bigcommerce\.com/i]],
   // Store engines, each with two kinds of sign, so a store is told apart from a site that only links to one
   // (lib/site-scan/score.ts sellsOnline, and the matching engine's commerce rule, read "built on" from here).
-  ["WooCommerce", [/\/wp-content\/plugins\/woocommerce\//i, /\bwoocommerce-(?:page|cart|checkout|no-js)\b|\bwc_add_to_cart_params\b|\bwc-cart-fragments\b/i]],
+  // A Stencil storefront also declares itself in its template (`var BCData`, a bigcommerce.stencil meta tag);
+  // BigCommerce's own marketing site loads files from its CDN and declares neither (checked 2026-11-29).
+  ["BigCommerce", [/cdn\d{0,3}\.bigcommerce\.com/i, /\bvar BCData\b|["']bigcommerce\.stencil["']/]],
+  // WooCommerce marks every page of a site it is active on (its files, a body class, its scripts), shop or
+  // not: a studio that sells a few passes has them too. The second sign is a shop on the page itself:
+  // products, a cart, a link into the store.
+  ["WooCommerce", [
+    /\/wp-content\/plugins\/woocommerce\/|\bwoocommerce-no-js\b|\bwc_add_to_cart_params\b/i,
+    /\bwoocommerce-page\b|\badd_to_cart_button\b|\bwoocommerce-loop-product__|\bwc-block-(?:grid__product|mini-cart|components-product)|\bwp-block-woocommerce-|\bcart-contents\b|\bwc-cart-fragments\b|href=["'][^"']*\/(?:cart|product|product-category)\//i,
+  ]],
   ["Magento", [/\/static\/(?:version\d+\/)?frontend\//i, /\bdata-mage-init\b|\bMagento_[A-Z][A-Za-z]+\//]],
   ["PrestaShop", [/\bvar\s+prestashop\s*=/i, /\/modules\/ps_[a-z_]+\//i]],
   ["Ecwid", [/app\.ecwid\.com\/script\.js/i, /\bxProductBrowser\s*\(|\bEcwid\.OnAPILoaded\b/]],
@@ -1025,8 +1033,15 @@ export function runSiteChecks(input: {
  * "/privacy-fences", a bakery's "/cookies", a broker's "/insurance-policies", a law firm's
  * "/legal-services" and an accountant's "/tax-returns" are all real pages to read.
  */
-const LEGAL_SEGMENT = /^(?:privacy|terms|tos|legal|disclaimer|imprint|impressum|gdpr|ccpa|(?:privacy|cookie|refund|returns?|shipping|terms)[-_](?:policy|policies|notice|statement)|terms[-_](?:of[-_](?:service|use|sale)|and[-_]conditions)|legal[-_](?:notice|information|mentions)|mentions[-_]legales)$/i;
-const LEGAL_TEXT = /^(?:privacy(?: (?:policy|notice|statement))?|terms(?: of (?:service|use|sale)| (?:and|&) conditions)?|(?:refund|returns?|shipping|cookie) polic(?:y|ies)|cookie (?:settings|preferences)|legal(?: notice)?|disclaimer|imprint|impressum|accessibility statement)$/i;
+// One word is a legal page only as the whole segment or the whole link text: /privacy-fences, /cookies (a
+// bakery), /insurance-policies and /legal-services are a business's own pages. A legal phrase is one
+// wherever it stands between word breaks: /website-terms-of-service, /booking-terms-and-conditions,
+// "Terms of Service & Privacy".
+const LEGAL_WORD_SEGMENT = /^(?:privacy|terms|tos|legal|disclaimer|imprint|impressum|gdpr|ccpa)$/i;
+const LEGAL_PHRASE_SEGMENT = /(?:^|[-_.])(?:(?:privacy|cookie|refund|returns?|shipping|terms)[-_](?:policy|policies|notice|statement)|terms[-_](?:of[-_](?:service|use|sale)|and[-_]conditions)|legal[-_](?:notice|information|mentions)|mentions[-_]legales)(?:$|[-_.])/i;
+const LEGAL_TEXT = /^(?:(?:privacy (?:policy|notice|statement)|terms of (?:service|use|sale)|terms (?:and|&) conditions|(?:refund|returns?|shipping|cookie) polic(?:y|ies)|cookie (?:settings|preferences)|legal notice|accessibility statement)\b.*|privacy|terms|legal|disclaimer|imprint|impressum)$/i;
+/** A page's file name without its extension: /terms-of-service.html is the same page as /terms-of-service. */
+const PAGE_EXT = /\.(?:s?html?|php|aspx?|jsp)$/i;
 
 export function isLegalPage(pathname: string, text: string): boolean {
   let path = pathname;
@@ -1035,7 +1050,11 @@ export function isLegalPage(pathname: string, text: string): boolean {
   } catch {
     // a malformed escape: read the path as written
   }
-  return path.split("/").some((seg) => LEGAL_SEGMENT.test(seg)) || LEGAL_TEXT.test(text.replace(/\s+/g, " ").trim());
+  const legalSegment = (seg: string) => {
+    const name = seg.replace(PAGE_EXT, "");
+    return LEGAL_WORD_SEGMENT.test(name) || LEGAL_PHRASE_SEGMENT.test(name);
+  };
+  return path.split("/").some(legalSegment) || LEGAL_TEXT.test(text.replace(/\s+/g, " ").trim());
 }
 
 /** One page of many of its kind (a product, a collection, a blog post), built on the home page's template. */

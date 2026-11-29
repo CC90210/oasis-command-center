@@ -115,10 +115,25 @@ function feedKey(e: ScanEvent): string | null {
     case "speed":
     case "dns":
     case "category":
+    case "geo":
+    case "email":
       return e.kind;
+    // A matching job that is claimed again (a runner restart, a lost lease) says its findings again:
+    // the second telling replaces the first instead of doubling the buyer groups and the radar.
+    case "segment":
+      return typeof e.data?.key === "string" ? `segment:${e.data.key}` : null;
+    case "competitor":
+      return typeof e.data?.name === "string" ? `competitor:${e.data.name}|${String(e.data.distance_km ?? "")}|${String(e.data.bearing_deg ?? "")}` : null;
+    case "prospect":
+      return typeof e.data?.name === "string" ? `prospect:${e.data.name}|${String(e.data.locality ?? "")}|${String(e.data.segment ?? "")}` : null;
     default:
       return null;
   }
+}
+
+/** A verdict the scan gives only when it is over: while a browser is still reading the site, it is a step. */
+function interim(e: ScanEvent): boolean {
+  return e.kind === "error" || (e.kind === "score" && e.data !== undefined && e.data !== null && "total" in e.data && e.data.total === null);
 }
 
 /**
@@ -126,8 +141,12 @@ function feedKey(e: ScanEvent): string | null {
  * was turned away), the newer page, check and finding lines replace the first read's, and only the
  * newest score with the fixes after it stands. sewahomecare.com (2026-11-23) showed every check twice,
  * "14 of 32 in place", before this. The technical log keeps every line.
+ *
+ * `over` is false while the scan is still working (or the screen is still revealing it). A site that
+ * turns the Worker away gets "could not be read" and "too little to score" lines, then a real browser
+ * reads it: until the scan is over those are steps, not the verdict, and are left out.
  */
-export function latestFeed(events: readonly ScanEvent[]): ScanEvent[] {
+export function latestFeed(events: readonly ScanEvent[], over = true): ScanEvent[] {
   const last = new Map<string, number>();
   let lastTotal = -1;
   let lastCheck = -1;
@@ -138,6 +157,7 @@ export function latestFeed(events: readonly ScanEvent[]): ScanEvent[] {
     if (e.kind === "check") lastCheck = i;
   });
   return events.filter((e, i) => {
+    if (!over && interim(e)) return false;
     if (e.kind === "score") return lastTotal < 0 || i >= lastTotal;
     // The site turned the first reader away, then a real browser read and checked it: the scan did not stop.
     if (e.kind === "error") return i > lastCheck;
@@ -148,17 +168,21 @@ export function latestFeed(events: readonly ScanEvent[]): ScanEvent[] {
 
 /**
  * Chapters in the order their first line ever arrived (the story's order: a re-read must not move
- * "Reading your site" below the checks), each holding the feed as it stands (latestFeed).
+ * "Reading your site" below the checks), each holding the feed as it stands (latestFeed, with `over`).
+ * An interim verdict places its chapter only when nothing else does: after a handoff the browser's read
+ * tells the story in its own order, the same while the scan runs and once it is over.
  */
-export function chaptersOf(all: readonly ScanEvent[]): Chapter[] {
+export function chaptersOf(all: readonly ScanEvent[], over = true): Chapter[] {
   const order: ChapterKey[] = [];
-  for (const e of all) {
-    if (e.kind === "note") continue;
-    const key = CHAPTER_OF[e.kind];
-    if (!order.includes(key)) order.push(key);
+  for (const pass of [false, true]) {
+    for (const e of all) {
+      if (e.kind === "note" || interim(e) !== pass) continue;
+      const key = CHAPTER_OF[e.kind];
+      if (!order.includes(key)) order.push(key);
+    }
   }
   const by = new Map<ChapterKey, ScanEvent[]>();
-  for (const e of latestFeed(all)) {
+  for (const e of latestFeed(all, over)) {
     if (e.kind === "note") continue;
     const key = CHAPTER_OF[e.kind];
     const list = by.get(key);
