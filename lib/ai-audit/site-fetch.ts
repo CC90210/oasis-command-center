@@ -51,6 +51,16 @@ import {
 } from "@/lib/ai-audit/site-checks";
 
 export const MAX_PAGE_BYTES = 600_000;
+/**
+ * CSS and inline SVG are most of many pages' weight and no check reads inside them: Shopify themes
+ * inline hundreds of KB of <style> before the first word, and illustrations arrive as SVG path data
+ * (blyssofficial.com, 2026-11-28: the read stopped at 600 KB inside the theme, and its About page is
+ * 1.2 MB, 711 KB of it SVG, so tap-to-call, the contact form, booking and social links could only be
+ * "not known"). An HTML page is read with each <style> and <svg> block emptied (the tags, and the links
+ * around an icon, stay), so MAX_PAGE_BYTES of text buys page content, and RAW_PAGE_BYTES bounds what is
+ * downloaded. `bytes` stays what came over the wire (the page-size check reads it).
+ */
+export const RAW_PAGE_BYTES = 1_500_000;
 export const PAGE_TIMEOUT_MS = 8_000;
 export const TOTAL_BUDGET_MS = 25_000;
 export const MAX_REDIRECTS = 5;
@@ -115,24 +125,72 @@ export type SiteReport = {
 
 type Read = { ok: true; page: PageSnapshot } | { ok: false; error: string; finalUrl: string | null; status: number | null };
 
-async function readBody(res: Response, maxBytes: number): Promise<{ text: string; bytes: number; truncated: boolean }> {
+const BULK_TAGS = ["style", "svg"] as const;
+
+/** Where the next `<tag` opens that element (followed by whitespace, "/", ">" or the end of the text), from `from`. `<svg-icon>` is not `<svg>`. */
+function openerAt(lower: string, tag: string, from: number): number {
+  const needle = `<${tag}`;
+  for (let i = lower.indexOf(needle, from); i >= 0; i = lower.indexOf(needle, i + 1)) {
+    const c = lower.charCodeAt(i + needle.length);
+    if (Number.isNaN(c) || c === 0x3e || c === 0x2f || c === 0x20 || c === 0x09 || c === 0x0a || c === 0x0c || c === 0x0d) return i;
+  }
+  return -1;
+}
+
+/**
+ * The page with every <style> and <svg> block emptied (the tags stay, so the markup's shape and the
+ * links around icons are unchanged). Index scans only, each moving forward, so a page of thousands of
+ * tags, closed or not, stays linear (a regex scanned to the end once per unclosed opener). A block
+ * with no closer is cut there only when the download itself was cut (`truncated`); on a whole page it
+ * is a stray "<svg" (in a script, say) and everything after it is kept.
+ */
+export function slimHtml(html: string, truncated = false): string {
+  const lower = asciiLower(html);
+  const next: Record<string, number> = {};
+  for (const tag of BULK_TAGS) next[tag] = openerAt(lower, tag, 0);
+  let out = "";
+  let at = 0;
+  for (;;) {
+    let tag: string | null = null;
+    for (const t of BULK_TAGS) if (next[t] >= 0 && (tag === null || next[t] < next[tag])) tag = t;
+    if (tag === null) break;
+    const open = next[tag];
+    const gt = html.indexOf(">", open);
+    const close = gt < 0 ? -1 : lower.indexOf(`</${tag}`, gt + 1);
+    if (close < 0) return truncated ? out + html.slice(at, gt < 0 ? open : gt + 1) : out + html.slice(at);
+    out += html.slice(at, gt + 1);
+    at = close;
+    for (const t of BULK_TAGS) if (next[t] >= 0 && next[t] < at) next[t] = openerAt(lower, t, at);
+  }
+  return out + html.slice(at);
+}
+
+async function readBody(res: Response, maxBytes: number, opts: { html?: boolean } = {}): Promise<{ text: string; bytes: number; truncated: boolean }> {
   const reader = res.body?.getReader();
   if (!reader) return { text: "", bytes: 0, truncated: false };
+  const cap = opts.html ? Math.max(maxBytes, RAW_PAGE_BYTES) : maxBytes;
   const chunks: Uint8Array[] = [];
   let bytes = 0;
   let truncated = false;
-  for (;;) {
-    const { done, value } = await reader.read();
-    if (done) break;
-    if (bytes + value.byteLength > maxBytes) {
-      chunks.push(value.slice(0, maxBytes - bytes));
-      bytes = maxBytes;
-      truncated = true;
-      await reader.cancel().catch(() => undefined);
-      break;
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (bytes + value.byteLength > cap) {
+        chunks.push(value.slice(0, cap - bytes));
+        bytes = cap;
+        truncated = true;
+        await reader.cancel().catch(() => undefined);
+        break;
+      }
+      chunks.push(value);
+      bytes += value.byteLength;
     }
-    chunks.push(value);
-    bytes += value.byteLength;
+  } catch (err) {
+    // A page slow past the old window is read as far as it got: what arrived before the stop is
+    // at least what the 600 KB read used to keep, and a slow tail must not cost the whole page.
+    if (!opts.html || bytes < maxBytes) throw err;
+    truncated = true;
   }
   const all = new Uint8Array(bytes);
   let off = 0;
@@ -140,7 +198,10 @@ async function readBody(res: Response, maxBytes: number): Promise<{ text: string
     all.set(c, off);
     off += c.byteLength;
   }
-  return { text: new TextDecoder("utf-8", { fatal: false }).decode(all), bytes, truncated };
+  const text = new TextDecoder("utf-8", { fatal: false }).decode(all);
+  if (!opts.html) return { text, bytes, truncated };
+  const slim = slimHtml(text, truncated);
+  return slim.length > maxBytes ? { text: slim.slice(0, maxBytes), bytes, truncated: true } : { text: slim, bytes, truncated };
 }
 
 /**
@@ -196,7 +257,7 @@ export async function readPage(
         await res.body?.cancel().catch(() => undefined);
         return { ok: false, error: "not_a_web_page", finalUrl: u.toString(), status: res.status };
       }
-      const body = await readBody(res, MAX_PAGE_BYTES);
+      const body = await readBody(res, MAX_PAGE_BYTES, { html: opts.accept === "html" });
       return {
         ok: true,
         page: { url, finalUrl: u.toString(), status: res.status, contentType, html: body.text, bytes: body.bytes, ms: deps.clock() - started, truncated: body.truncated },

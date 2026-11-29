@@ -88,27 +88,65 @@ html[data-ad-choice] .m-consent {
   transition: none;
 }
 
-/* ── Free scan: the sweep over the page the agent is reading ──────────
-   A faint band moving down the viewport while the scan works
-   (components/scan/SiteViewport.tsx). Off under reduced motion. */
-.scan-sweep {
-  background: linear-gradient(180deg, transparent, rgba(0, 212, 255, 0.1), transparent);
-  animation: scan-sweep 2.4s linear infinite;
+/* ── Free scan: the reading line over the page the scanner has open ───
+   A scanner's carriage, not a loop: the line eases off the top edge,
+   travels the page, slows into the bottom and comes back the same way
+   (alternate), the way a carriage on a rail has weight at each end. The
+   track is the frame's full height, so translateY(100%) is the bottom.
+   components/scan/SiteViewport.tsx. Off under reduced motion. */
+.scan-carriage {
+  animation: scan-carriage 3.6s cubic-bezier(0.45, 0, 0.55, 1) infinite alternate;
 }
 
-@keyframes scan-sweep {
+.scan-carriage-line {
+  position: absolute;
+  inset-inline: 0;
+  top: 0;
+  height: 2px;
+  background: rgba(0, 212, 255, 0.9);
+  box-shadow:
+    0 0 10px 1px rgba(0, 212, 255, 0.55),
+    0 0 42px 10px rgba(0, 212, 255, 0.12);
+}
+
+@keyframes scan-carriage {
   from {
-    transform: translateY(-100%);
+    transform: translateY(0);
   }
   to {
-    transform: translateY(560%);
+    transform: translateY(calc(100% - 2px));
   }
+}
+
+/* The running stage on the rail: light moving through it, left to right. */
+.scan-stage-run {
+  background: linear-gradient(90deg, rgba(0, 212, 255, 0.18) 0%, rgba(0, 212, 255, 0.95) 50%, rgba(0, 212, 255, 0.18) 100%);
+  background-size: 200% 100%;
+  animation: scan-stage-run 1.4s linear infinite;
+}
+
+@keyframes scan-stage-run {
+  from {
+    background-position: 100% 0;
+  }
+  to {
+    background-position: -100% 0;
+  }
+}
+
+/* A stage the scan finished without: dashed, so it reads as "not part of this one", never as a fault. */
+.scan-stage-skip {
+  background-image: repeating-linear-gradient(90deg, rgba(255, 255, 255, 0.16) 0 5px, transparent 5px 9px);
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .scan-sweep {
+  .scan-carriage {
     animation: none;
     display: none;
+  }
+  .scan-stage-run {
+    animation: none;
+    background: rgba(0, 212, 255, 0.6);
   }
 }
 

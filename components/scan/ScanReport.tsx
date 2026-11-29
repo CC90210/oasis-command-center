@@ -1,30 +1,77 @@
 "use client";
 
+import { LoaderCircle } from "lucide-react";
+import { motion, useReducedMotion } from "framer-motion";
 import { CHECK_TITLES } from "@/lib/ai-audit/site-checks";
+import { CHECK_GROUPS } from "@/lib/site-scan/feed-view";
 import { automationWords, sourcesLine } from "@/lib/site-scan/narrative";
-import type { ScanView } from "@/lib/site-scan/types";
+import { LEGACY_PARTIAL_DETAIL, PARTIAL_DETAIL } from "@/lib/site-scan/score";
+import type { ScanView, ScorePillar } from "@/lib/site-scan/types";
+import { Mark } from "@/components/scan/Mark";
+import { ScoreDial, scoreBg } from "@/components/scan/ScoreDial";
 
 /**
- * The report body. Each section renders only once its data exists, so the page fills in the
- * order the work happens: health, what you sell, who buys it, prospects, the email, the score.
+ * The report: one document that fills in as the work lands. It opens on the verdict (the score,
+ * the weakest area, the fixes worth the most), then the evidence behind it: how the site does with
+ * buyers and with Google, what the business sells, who buys it, businesses like its buyers, and a
+ * first email. Each section draws only once its data exists, and every sentence comes from the scan:
+ * the verdict's words are chosen by the score, never written for it.
  */
 
-function Panel({ eyebrow, title, children, tone = "default" }: { eyebrow: string; title: string; children: React.ReactNode; tone?: "default" | "live" }) {
+const H2 = "font-display text-[22px] font-semibold leading-[1.15] tracking-[-0.015em] text-fg sm:text-[26px]";
+const PROSE = "max-w-[66ch] text-[16px] leading-[1.65] text-fg-muted";
+const NOTE = "text-[13px] leading-relaxed text-fg-dim";
+
+/** The weakest pillar, in words a business owner would use. */
+const WEAK_AREA: Readonly<Record<ScorePillar["key"], string>> = {
+  conversion: "making it easy for a visitor to act",
+  speed: "loading quickly on a phone",
+  trust: "looking real and up to date",
+  findability: "being easy for Google to read",
+  reach: "following up with the people who visit",
+};
+
+/**
+ * A heading and a sentence for the score: the band picks the heading; the advice names the pillar with
+ * the most points to gain once its weight is counted (the same arithmetic the fixes are ranked by), so
+ * it never points at a low but light pillar while the fixes below sit in a heavier one.
+ */
+export function verdictFor(total: number, pillars: ScorePillar[]): { title: string; advice: string | null } {
+  const scored = pillars.filter((p): p is ScorePillar & { score: number } => typeof p.score === "number");
+  const gap = (p: (typeof scored)[number]) => (100 - p.score) * p.weight;
+  const most = scored.reduce<(typeof scored)[number] | null>((w, p) => (w === null || gap(p) > gap(w) ? p : w), null);
+  const title = total >= 80 ? "A strong site." : total >= 60 ? "A solid site with clear gaps." : total >= 45 ? "Some gaps here are worth fixing soon." : "This site has gaps that likely cost you enquiries.";
+  return { title, advice: most && gap(most) > 0 ? `The most to gain is in ${WEAK_AREA[most.key]}.` : null };
+}
+
+function Section({ title, lead, children }: { title: string; lead?: string | null; children?: React.ReactNode }) {
   return (
-    <section className={`m-reveal border bg-ops-panel/90 p-6 sm:p-8 ${tone === "live" ? "border-signal/40" : "border-ops-edge"}`}>
-      <p className="font-data text-[10px] uppercase tracking-[0.24em] text-signal">{eyebrow}</p>
-      <h2 className="mt-3 font-display text-xl font-semibold text-fg sm:text-2xl">{title}</h2>
-      <div className="mt-5">{children}</div>
+    <section className="border-t border-white/[0.06] px-6 py-9 sm:px-10 sm:py-11">
+      <h2 className={H2}>{title}</h2>
+      {lead ? <p className={`mt-3 ${PROSE}`}>{lead}</p> : null}
+      {children ? <div className="mt-7">{children}</div> : null}
     </section>
   );
 }
 
-function Working({ what }: { what: string }) {
+function Pending({ what }: { what: string }) {
   return (
-    <p className="m-reveal flex items-center gap-3 border border-dashed border-ops-edge bg-ops-panel/40 px-6 py-5 font-data text-[11px] uppercase tracking-[0.22em] text-fg-dim">
-      <span className="inline-block h-2 w-2 animate-pulse rounded-full bg-signal" aria-hidden="true" />
-      {what}
-    </p>
+    <section className="border-t border-white/[0.06] px-6 py-7 sm:px-10">
+      <p className="flex items-center gap-3 text-[15px] text-fg-muted">
+        <LoaderCircle className="h-4 w-4 shrink-0 animate-spin text-signal" aria-hidden="true" />
+        {what}&hellip;
+      </p>
+    </section>
+  );
+}
+
+function Bar({ value, className = "bg-signal" }: { value: number; className?: string }) {
+  const reduce = useReducedMotion();
+  const v = Math.max(0, Math.min(100, value));
+  return (
+    <span className="mt-2 block h-1.5 overflow-hidden rounded-full bg-white/[0.06]" aria-hidden="true">
+      <motion.span className={`block h-full rounded-full ${className}`} initial={reduce ? false : { width: "0%" }} whileInView={{ width: `${v}%` }} viewport={{ once: true }} transition={{ type: "spring", stiffness: 70, damping: 18 }} />
+    </span>
   );
 }
 
@@ -34,27 +81,9 @@ function km(d: number): string {
   return d < 10 ? `${d.toFixed(1)} km` : `${Math.round(d)} km`;
 }
 
-function statusTone(status: "yes" | "no" | "unknown") {
-  return status === "yes" ? "bg-status-engaged" : status === "no" ? "bg-status-warm" : "bg-ops-edge";
-}
-
-function Ring({ value }: { value: number }) {
-  const r = 52;
-  const c = 2 * Math.PI * r;
-  const dash = (Math.max(0, Math.min(100, value)) / 100) * c;
-  const color = value >= 70 ? "var(--status-engaged, #22c55e)" : value >= 45 ? "#E3C567" : "var(--status-warm, #f97316)";
-  return (
-    <div className="relative h-32 w-32 shrink-0">
-      <svg viewBox="0 0 120 120" className="h-32 w-32 -rotate-90">
-        <circle cx="60" cy="60" r={r} fill="none" stroke="currentColor" strokeWidth="8" className="text-ops-line" />
-        <circle cx="60" cy="60" r={r} fill="none" stroke={color} strokeWidth="8" strokeLinecap="round" strokeDasharray={`${dash} ${c - dash}`} />
-      </svg>
-      <div className="absolute inset-0 flex flex-col items-center justify-center">
-        <span className="font-display text-4xl font-bold text-fg">{value}</span>
-        <span className="font-data text-[9px] uppercase tracking-[0.2em] text-fg-dim">of 100</span>
-      </div>
-    </div>
-  );
+function scannedOn(iso: string): string | null {
+  const d = new Date(iso);
+  return Number.isNaN(d.getTime()) ? null : d.toLocaleDateString("en-CA", { day: "numeric", month: "long", year: "numeric" });
 }
 
 export function ScanReport({ scan }: { scan: ScanView }) {
@@ -63,215 +92,265 @@ export function ScanReport({ scan }: { scan: ScanView }) {
   const ps = f?.pagespeed && "scores" in f.pagespeed ? f.pagespeed : null;
   const stage = (k: ScanView["stages"][number]["key"]) => scan.stages.find((x) => x.key === k)?.state ?? "pending";
   const name = s?.business_name ?? scan.domain;
+  const readable = !!f && !f.site.unread;
+  const score = scan.score;
+  const total = score?.total ?? null;
+  const verdict = score && total !== null ? verdictFor(total, score.pillars) : null;
+  const date = scannedOn(scan.created_at);
+  // A caveat that explains several "can't tell" checks at once is said once, under them, not under each.
+  const unknownDetails = (f?.checks ?? []).filter((c) => c.status === "unknown").map((c) => c.detail);
+  const sharedReasons = new Set(unknownDetails.filter((d, i) => unknownDetails.indexOf(d) !== i));
 
   return (
-    <div className="space-y-6">
-      <header>
-        <p className="font-data text-[11px] uppercase tracking-[0.24em] text-fg-dim">Free AI scan · {scan.domain}</p>
-        <h1 className="mt-2 font-display text-[clamp(1.8rem,4.5vw,3rem)] font-bold leading-tight tracking-tight text-fg">{name}</h1>
-        {s?.tagline ? <p className="mt-2 text-[16px] text-fg-muted">&ldquo;{s.tagline}&rdquo;</p> : null}
+    <article id="report" className="scroll-mt-24 overflow-hidden rounded-2xl bg-ops-panel/60 ring-1 ring-white/[0.07]" aria-label={`Website scan report for ${name}`}>
+      <header className="px-6 pb-9 pt-9 sm:px-10 sm:pb-11 sm:pt-11">
+        <p className="text-[14px] text-fg-dim">
+          Free website scan of <span className="font-data text-[13px] text-fg-muted">{scan.domain}</span>
+          {date ? <span>, {date}</span> : null}
+        </p>
+        <h1 className="mt-3 font-display text-[clamp(2.25rem,5.2vw,3.6rem)] font-semibold leading-[1.02] tracking-[-0.035em] text-fg">{name}</h1>
+        {s?.tagline ? <p className="mt-4 max-w-[58ch] text-[18px] leading-[1.5] text-fg-muted">&ldquo;{s.tagline}&rdquo;</p> : null}
       </header>
 
       {scan.error ? (
-        <section className="border border-status-warm/40 bg-ops-panel p-6">
-          <p className="font-data text-[10px] uppercase tracking-[0.24em] text-status-warm">Could not finish</p>
-          <p className="mt-3 text-[15px] text-fg-muted">{scan.error}</p>
+        <section className="border-t border-status-warm/30 bg-status-warm/[0.06] px-6 py-6 sm:px-10">
+          <h2 className="font-display text-[18px] font-semibold text-status-warm">The scan could not finish</h2>
+          <p className="mt-2 text-[15px] leading-relaxed text-fg-muted">{scan.error}</p>
         </section>
       ) : null}
 
-      {!f ? <Working what="Reading the site, page by page" /> : null}
+      {!f ? <Pending what="Reading the site, page by page" /> : null}
 
-      {f ? (
-        <Panel eyebrow="Site health" title={f.site.unread ? "The site could not be read" : `${f.site.pages_read} page${f.site.pages_read === 1 ? "" : "s"} read, ${f.checks.length} checks run`}>
-          {f.site.unread ? (
-            <p className="text-[15px] text-fg-muted">{f.site.notes[0] ?? "No page answered as the business's own website."}</p>
-          ) : (
-            <>
-              {ps ? (
-                <dl className="mb-5 grid grid-cols-2 gap-px overflow-hidden border border-ops-line bg-ops-line sm:grid-cols-4">
-                  {([["Mobile speed", ps.scores.performance], ["SEO", ps.scores.seo], ["Accessibility", ps.scores.accessibility], ["Best practices", ps.scores.best_practices]] as const).map(([label, v]) => (
-                    <div key={label} className="bg-ops-panel p-4">
-                      <dt className="font-data text-[10px] uppercase tracking-[0.2em] text-fg-dim">{label}</dt>
-                      <dd className={`mt-1 font-display text-2xl font-semibold ${v === null ? "text-fg-dim" : v >= 90 ? "text-status-engaged" : v >= 50 ? "text-fg" : "text-status-warm"}`}>{v === null ? "–" : v}</dd>
-                    </div>
-                  ))}
-                </dl>
-              ) : stage("health") === "done" ? (
-                <p className="mb-5 text-[13px] text-fg-dim">Google PageSpeed did not answer in time; speed is judged from the server response below.</p>
-              ) : null}
-              <ul className="grid gap-2 sm:grid-cols-2">
-                {f.checks.map((c) => (
-                  <li key={c.key} className="flex gap-3 border border-ops-line bg-ops-void/40 p-3">
-                    <span className={`mt-1.5 h-2 w-2 shrink-0 rounded-full ${statusTone(c.status)}`} aria-hidden="true" />
-                    <div>
-                      <p className="text-[14px] font-medium text-fg">{CHECK_TITLES[c.key]}</p>
-                      <p className="mt-0.5 text-[13px] leading-snug text-fg-muted">{c.detail}</p>
-                    </div>
-                  </li>
-                ))}
-              </ul>
-            </>
-          )}
-        </Panel>
-      ) : null}
-
-      {f && !f.site.unread ? (
-        stage("profile") === "running" && !scan.narrative ? (
-          <Working what="Learning what you sell" />
-        ) : scan.narrative ? (
-          <Panel eyebrow="What you sell" title={scan.enrich?.category ? scan.enrich.category.label : "What the site says"} tone={stage("profile") === "running" ? "live" : "default"}>
-            <p className="text-[15px] leading-relaxed text-fg-muted">{scan.narrative.what_you_sell}</p>
-            {s && s.services.length ? (
-              <ul className="mt-4 flex flex-wrap gap-2">
-                {s.services.map((x) => (
-                  <li key={x} className="border border-ops-edge px-2.5 py-1 text-[12px] text-fg">{x}</li>
-                ))}
-              </ul>
-            ) : null}
-            {scan.enrich && scan.enrich.keywords.length ? <p className="mt-4 font-data text-[11px] uppercase tracking-[0.18em] text-fg-dim">{scan.enrich.keywords.slice(0, 8).join(" · ")}</p> : null}
-            {scan.enrich && scan.enrich.competitors.length ? (
-              <div className="mt-6">
-                <p className="font-data text-[10px] uppercase tracking-[0.22em] text-fg-dim">Businesses competing for the same searches</p>
-                <ul className="mt-3 grid gap-2 sm:grid-cols-2">
-                  {scan.enrich.competitors.map((c) => (
-                    <li key={`${c.name}-${c.domain}`} className="flex items-center gap-3 border border-ops-line p-3">
-                      {c.domain ? <img src={`https://www.google.com/s2/favicons?domain=${encodeURIComponent(c.domain)}&sz=32`} alt="" width={16} height={16} className="h-4 w-4 shrink-0" loading="lazy" /> : <span className="h-4 w-4 shrink-0 bg-ops-edge" aria-hidden="true" />}
-                      <span className="min-w-0 flex-1 truncate text-[14px] text-fg">{c.name}</span>
-                      {typeof c.distance_km === "number" ? (
-                        <span className="shrink-0 text-[12px] tabular-nums text-fg-dim">{km(c.distance_km)} away</span>
-                      ) : c.locality ? (
-                        <span className="text-[12px] text-fg-dim">{c.locality}</span>
-                      ) : null}
-                    </li>
-                  ))}
-                </ul>
-                {scan.narrative.competitors_note ? <p className="mt-3 text-[13px] text-fg-muted">{scan.narrative.competitors_note}</p> : null}
-                {/* The prospects panel carries the attribution; with no prospects it is said here. */}
-                {!scan.enrich.prospects.length ? <p className="mt-2 text-[12px] text-fg-dim">{sourcesLine(scan.enrich)}</p> : null}
-              </div>
-            ) : null}
-          </Panel>
-        ) : null
-      ) : null}
-
-      {f && !f.site.unread ? (
-        stage("segments") === "running" ? (
-          <Working what="Working out who buys it" />
-        ) : scan.enrich && scan.enrich.segments.length ? (
-          <Panel eyebrow="Who buys it" title="Buyer segments, scored for fit">
-            <p className="text-[15px] leading-relaxed text-fg-muted">{scan.narrative?.who_buys}</p>
-            <table className="mt-5 w-full border-collapse text-left">
-              <thead>
-                <tr className="font-data text-[10px] uppercase tracking-[0.2em] text-fg-dim">
-                  <th className="pb-2 font-normal">Segment</th>
-                  <th className="pb-2 text-right font-normal">Fit</th>
-                </tr>
-              </thead>
-              <tbody>
-                {scan.enrich.segments.map((seg) => (
-                  <tr key={seg.key} className="border-t border-ops-line">
-                    <td className="py-3 pr-4">
-                      <p className="text-[15px] text-fg">{seg.label}</p>
-                      <p className="text-[13px] text-fg-muted">{seg.why}</p>
-                    </td>
-                    <td className="py-3 text-right align-top">
-                      <span className="font-display text-xl font-semibold text-fg">{seg.fit}%</span>
-                      <div className="mt-1 ml-auto h-1 w-24 bg-ops-line">
-                        <div className="h-1 bg-signal" style={{ width: `${seg.fit}%` }} />
+      {score ? (
+        <section className="border-t border-white/[0.06] px-6 py-9 sm:px-10 sm:py-11">
+          <div className="grid gap-8 md:grid-cols-[auto_minmax(0,1fr)] md:items-start md:gap-12">
+            {total !== null ? <ScoreDial value={total} size={172} stroke={10} /> : null}
+            <div className="min-w-0">
+              <h2 className={H2}>{verdict ? verdict.title : "Too little of the site could be read to score it."}</h2>
+              {verdict?.advice ? <p className={`mt-3 ${PROSE}`}>{verdict.advice}</p> : null}
+              <ul className="mt-7 space-y-4">
+                {score.pillars.map((p) => {
+                  // A pillar scored on the little that could be read is shown as partial, never as a plain 100.
+                  const partial = p.partial ?? p.detail === LEGACY_PARTIAL_DETAIL;
+                  return (
+                    <li key={p.key}>
+                      <div className="flex items-baseline justify-between gap-4">
+                        <span className="text-[15px] font-medium text-fg">{p.label}</span>
+                        <span className="flex shrink-0 items-baseline gap-2 text-[13px] tabular-nums text-fg-dim">
+                          {partial && p.score !== null ? <span className="rounded-full bg-white/[0.06] px-2 py-0.5 text-[12px] text-fg-muted">Partly read</span> : null}
+                          {p.score === null ? "Not scored" : <span className={`font-display text-[16px] font-semibold ${partial ? "text-fg-muted" : "text-fg"}`}>{p.score}</span>}
+                          <span className="hidden sm:inline">{p.weight}% of the score</span>
+                        </span>
                       </div>
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </Panel>
-        ) : stage("segments") === "skipped" && scan.narrative ? (
-          <Panel eyebrow="Who buys it" title="From the site's own pages">
-            <p className="text-[15px] leading-relaxed text-fg-muted">{scan.narrative.who_buys}</p>
-          </Panel>
-        ) : null
-      ) : null}
-
-      {f && !f.site.unread ? (
-        stage("prospects") === "running" ? (
-          <Working what="Finding businesses like your buyers in our dataset" />
-        ) : scan.enrich && scan.enrich.prospects.length ? (
-          <Panel eyebrow="Sample prospects" title={`${scan.enrich.prospects.length} real businesses that fit`}>
-            <ul className="grid gap-3 sm:grid-cols-2">
-              {scan.enrich.prospects.map((p) => (
-                <li key={`${p.name}-${p.domain}`} className="border border-ops-line p-4">
-                  <p className="text-[15px] font-medium text-fg">{p.name}</p>
-                  <p className="mt-0.5 font-data text-[11px] uppercase tracking-[0.16em] text-fg-dim">
-                    {p.category_label}
-                    {p.locality ? ` · ${p.locality}` : ""}
-                    {p.region ? `, ${p.region}` : ""}
-                    {typeof p.distance_km === "number" ? ` · ${km(p.distance_km)}` : ""}
-                  </p>
-                  <p className="mt-2 text-[13px] leading-snug text-fg-muted">{p.why}</p>
-                </li>
-              ))}
-            </ul>
-            <p className="mt-4 text-[12px] text-fg-dim">{sourcesLine(scan.enrich)} Names and places only; nobody is contacted by this page.</p>
-          </Panel>
-        ) : stage("prospects") === "skipped" ? (
-          <Panel eyebrow="Sample prospects" title="Found on the call">
-            <p className="text-[15px] leading-relaxed text-fg-muted">No close match near you in our business map or directory yet. On the call we pull them live.</p>
-          </Panel>
-        ) : null
-      ) : null}
-
-      {f && !f.site.unread ? (
-        stage("email") === "running" ? (
-          <Working what="Writing a first email" />
-        ) : scan.narrative?.email ? (
-          <Panel eyebrow="A first email" title="Written for one of them, from your site's own words">
-            <div className="border border-ops-line bg-ops-void/40 p-5 font-mono text-[13px] leading-relaxed text-fg">
-              {scan.narrative.email.to ? <p className="text-fg-dim">To: {scan.narrative.email.to}</p> : null}
-              <p className="text-fg-dim">Subject: <span className="text-fg">{scan.narrative.email.subject}</span></p>
-              <pre className="mt-3 whitespace-pre-wrap font-mono">{scan.narrative.email.body}</pre>
-            </div>
-          </Panel>
-        ) : null
-      ) : null}
-
-      {scan.score ? (
-        <Panel eyebrow="OASIS score" title={scan.score.total === null ? "Not enough to score" : `${scan.score.total} out of 100`}>
-          <div className="flex flex-col gap-6 sm:flex-row sm:items-start">
-            {scan.score.total !== null ? <Ring value={scan.score.total} /> : null}
-            <div className="min-w-0 flex-1">
-              <ul className="space-y-2">
-                {scan.score.pillars.map((p) => (
-                  <li key={p.key}>
-                    <div className="flex items-baseline justify-between gap-3">
-                      <span className="text-[14px] text-fg">{p.label}</span>
-                      <span className="font-data text-[12px] text-fg-dim">{p.score ?? "n/a"} · {p.weight}% of total</span>
-                    </div>
-                    <div className="mt-1 h-1 bg-ops-line">
-                      {p.score !== null ? (
-                        <div className={`h-1 ${p.score >= 70 ? "bg-status-engaged" : p.score >= 45 ? "bg-[#E3C567]" : "bg-status-warm"}`} style={{ width: `${p.score}%` }} />
-                      ) : null}
-                    </div>
-                    <p className="mt-1 text-[12px] text-fg-dim">{p.detail}</p>
-                  </li>
-                ))}
+                      {p.score !== null ? <Bar value={p.score} className={`${scoreBg(p.score)}${partial ? " opacity-40" : ""}`} /> : <span className="mt-2 block h-1.5 rounded-full bg-white/[0.04]" aria-hidden="true" />}
+                      <p className="mt-1.5 text-[13.5px] leading-snug text-fg-muted">
+                        {p.detail === LEGACY_PARTIAL_DETAIL ? PARTIAL_DETAIL : p.detail}
+                        <span className="text-fg-dim sm:hidden"> Weighs {p.weight}% of the score.</span>
+                      </p>
+                    </li>
+                  );
+                })}
               </ul>
             </div>
           </div>
-          {scan.narrative ? <p className="mt-6 text-[15px] leading-relaxed text-fg-muted">{scan.narrative.fixes_intro}</p> : null}
-          {scan.score.fixes.length ? <ol className="mt-5 grid gap-px overflow-hidden border border-ops-line bg-ops-line md:grid-cols-3">
-            {scan.score.fixes.map((fix, i) => (
-              <li key={fix.key} className="bg-ops-panel p-5">
-                <p className="font-data text-[10px] uppercase tracking-[0.22em] text-fg-dim">Fix {i + 1} · +{fix.impact} pts</p>
-                <p className="mt-2 text-[15px] font-semibold text-fg">{fix.title}</p>
-                <p className="mt-1 text-[13px] leading-snug text-fg-muted">{fix.why}</p>
-                <p className="mt-3 text-[12px] text-signal">OASIS builds: {automationWords(fix.automation)}</p>
-              </li>
-            ))}
-          </ol> : null}
-        </Panel>
+
+          {score.fixes.length ? (
+            <div className="mt-11">
+              <h3 className="font-display text-[19px] font-semibold tracking-[-0.01em] text-fg">The fixes worth the most</h3>
+              {scan.narrative?.fixes_intro ? <p className={`mt-2 ${PROSE}`}>{scan.narrative.fixes_intro}</p> : null}
+              <ol className="mt-6 grid gap-4 md:grid-cols-3">
+                {score.fixes.map((fix, i) => (
+                  <li key={fix.key} className="flex flex-col rounded-xl bg-white/[0.03] p-5 ring-1 ring-white/[0.06]">
+                    <div className="flex items-baseline justify-between gap-3">
+                      <span className="font-display text-[15px] font-semibold text-signal" aria-label={`Fix ${i + 1}`}>
+                        {i + 1}
+                      </span>
+                      <span className="text-[13px] tabular-nums text-status-engaged">+{fix.impact} points</span>
+                    </div>
+                    <p className="mt-2 text-[16px] font-semibold leading-snug text-fg">{fix.title}</p>
+                    <p className="mt-1.5 flex-1 text-[14px] leading-relaxed text-fg-muted">{fix.why}</p>
+                    <p className="mt-4 text-[13px] text-fg-dim">
+                      OASIS builds <span className="text-fg">{automationWords(fix.automation)}</span>
+                    </p>
+                  </li>
+                ))}
+              </ol>
+            </div>
+          ) : null}
+        </section>
       ) : f && !scan.error ? (
-        <Working what="Scoring and prioritising fixes" />
+        <Pending what="Scoring the site and ranking the fixes" />
       ) : null}
-    </div>
+
+      {f ? (
+        f.site.unread ? (
+          <Section title="The site could not be read" lead={f.site.notes[0] ?? "No page answered as the business's own website."} />
+        ) : (
+          <Section title="How your site does with buyers and with Google" lead={`${f.site.pages_read} page${f.site.pages_read === 1 ? "" : "s"} read and ${f.checks.length} checks run, the way a first-time buyer and Google would.`}>
+            {ps ? (
+              <div className="mb-9 grid grid-cols-2 gap-6 sm:grid-cols-4">
+                {([["Speed on a phone", ps.scores.performance], ["Google's SEO check", ps.scores.seo], ["Accessibility", ps.scores.accessibility], ["Best practices", ps.scores.best_practices]] as const).map(([label, v]) => (
+                  <figure key={label} className="flex flex-col items-center gap-2 text-center">
+                    {v === null ? <span className="flex h-[76px] w-[76px] items-center justify-center rounded-full ring-1 ring-white/[0.08] text-fg-dim">&ndash;</span> : <ScoreDial value={v} size={76} stroke={6} label="" />}
+                    <figcaption className="text-[13px] text-fg-dim">{label}</figcaption>
+                  </figure>
+                ))}
+              </div>
+            ) : stage("health") === "done" ? (
+              <p className={`mb-8 ${NOTE}`}>Google&rsquo;s phone test did not answer in time, so speed is judged from how fast the server answered.</p>
+            ) : null}
+            <div className="grid gap-x-12 gap-y-9 md:grid-cols-2">
+              {CHECK_GROUPS.map((g) => {
+                const items = f.checks.filter((c) => (g.keys as readonly string[]).includes(c.key));
+                if (!items.length) return null;
+                const inPlace = items.filter((c) => c.status === "yes").length;
+                return (
+                  <div key={g.key}>
+                    <div className="flex items-baseline justify-between gap-3 border-b border-white/[0.06] pb-2.5">
+                      <h3 className="text-[16px] font-semibold text-fg">{g.title}</h3>
+                      <span className="text-[13px] tabular-nums text-fg-dim">
+                        {inPlace} of {items.length} in place
+                      </span>
+                    </div>
+                    <ul className="mt-4 space-y-3.5">
+                      {items.map((c) => (
+                        <li key={c.key} className="flex gap-3">
+                          <Mark status={c.status} className="mt-[3px]" />
+                          <div className="min-w-0">
+                            <p className="text-[15px] font-medium leading-snug text-fg">{CHECK_TITLES[c.key]}</p>
+                            <p className="mt-0.5 text-[14px] leading-snug text-fg-muted">{sharedReasons.has(c.detail) && c.status === "unknown" ? "Couldn’t confirm from outside." : c.detail}</p>
+                          </div>
+                        </li>
+                      ))}
+                    </ul>
+                  </div>
+                );
+              })}
+            </div>
+            {[...sharedReasons].map((reason) => (
+              <p key={reason} className={`mt-8 flex gap-3 ${NOTE}`}>
+                <Mark status="unknown" className="mt-[1px]" />
+                <span>
+                  <span className="text-fg-muted">Why some items couldn&rsquo;t be confirmed: </span>
+                  {reason}
+                </span>
+              </p>
+            ))}
+          </Section>
+        )
+      ) : null}
+
+      {readable ? (
+        stage("profile") === "running" && !scan.narrative ? (
+          <Pending what="Learning what you sell" />
+        ) : scan.narrative ? (
+          <Section title="What you sell" lead={scan.narrative.what_you_sell}>
+            {scan.enrich?.category ? (
+              <p className="-mt-2 mb-6 inline-flex items-center gap-2 rounded-full bg-signal/10 px-3 py-1 text-[13.5px] text-signal ring-1 ring-signal/25">{scan.enrich.category.label}</p>
+            ) : null}
+            {s && s.services.length ? (
+              <ul className="flex flex-wrap gap-2">
+                {s.services.map((x) => (
+                  <li key={x} className="rounded-full bg-white/[0.04] px-3 py-1 text-[13.5px] text-fg ring-1 ring-white/[0.06]">
+                    {x}
+                  </li>
+                ))}
+              </ul>
+            ) : null}
+            {scan.enrich && scan.enrich.keywords.length ? <p className={`mt-5 ${NOTE}`}>Words your site leans on: {scan.enrich.keywords.slice(0, 8).join(", ")}</p> : null}
+            {scan.enrich && scan.enrich.competitors.length ? (
+              <div className="mt-9">
+                <h3 className="text-[16px] font-semibold text-fg">Businesses competing for the same searches</h3>
+                <ul className="mt-4 grid gap-2.5 sm:grid-cols-2">
+                  {scan.enrich.competitors.map((c) => (
+                    <li key={`${c.name}-${c.domain}`} className="flex items-center gap-3 rounded-lg bg-white/[0.03] px-3.5 py-2.5 ring-1 ring-white/[0.05]">
+                      {/* eslint-disable-next-line @next/next/no-img-element -- a 16px favicon from a public service, not an optimisable asset */}
+                      {c.domain ? <img src={`https://www.google.com/s2/favicons?domain=${encodeURIComponent(c.domain)}&sz=32`} alt="" width={16} height={16} className="h-4 w-4 shrink-0 rounded-sm" loading="lazy" /> : <span className="h-4 w-4 shrink-0 rounded-sm bg-white/[0.08]" aria-hidden="true" />}
+                      <span className="min-w-0 flex-1 truncate text-[14.5px] text-fg">{c.name}</span>
+                      {typeof c.distance_km === "number" ? <span className="shrink-0 text-[13px] tabular-nums text-fg-dim">{km(c.distance_km)} away</span> : c.locality ? <span className="shrink-0 text-[13px] text-fg-dim">{c.locality}</span> : null}
+                    </li>
+                  ))}
+                </ul>
+                {scan.narrative.competitors_note ? <p className={`mt-4 ${PROSE}`}>{scan.narrative.competitors_note}</p> : null}
+                {/* The prospects section carries the attribution; with no prospects it is said here. */}
+                {!scan.enrich.prospects.length ? <p className={`mt-3 ${NOTE}`}>{sourcesLine(scan.enrich)}</p> : null}
+              </div>
+            ) : null}
+          </Section>
+        ) : null
+      ) : null}
+
+      {readable ? (
+        stage("segments") === "running" ? (
+          <Pending what="Working out who buys from you" />
+        ) : scan.enrich && scan.enrich.segments.length ? (
+          <Section title="Who buys from you" lead={scan.narrative?.who_buys}>
+            <ul className="space-y-5">
+              {scan.enrich.segments.map((seg) => (
+                <li key={seg.key}>
+                  <div className="flex items-baseline justify-between gap-4">
+                    <p className="text-[15.5px] font-medium text-fg">{seg.label}</p>
+                    <span className="shrink-0 text-[13px] text-fg-dim">
+                      <span className="font-display text-[17px] font-semibold tabular-nums text-fg">{seg.fit}%</span> fit
+                    </span>
+                  </div>
+                  <Bar value={seg.fit} />
+                  <p className="mt-2 text-[14px] leading-snug text-fg-muted">{seg.why}</p>
+                </li>
+              ))}
+            </ul>
+          </Section>
+        ) : stage("segments") === "skipped" && scan.narrative ? (
+          <Section title="Who buys from you" lead={scan.narrative.who_buys} />
+        ) : null
+      ) : null}
+
+      {readable ? (
+        stage("prospects") === "running" ? (
+          <Pending what="Finding businesses like your buyers" />
+        ) : scan.enrich && scan.enrich.prospects.length ? (
+          <Section title={`${scan.enrich.prospects.length} real businesses that fit`} lead="Businesses like your buyers, found in public business listings near you.">
+            <ul className="grid gap-4 sm:grid-cols-2">
+              {scan.enrich.prospects.map((p) => (
+                <li key={`${p.name}-${p.domain}`} className="rounded-xl bg-white/[0.03] p-5 ring-1 ring-white/[0.06]">
+                  <p className="text-[16px] font-semibold leading-snug text-fg">{p.name}</p>
+                  <p className="mt-1 text-[13px] text-fg-dim">
+                    {[p.category_label, [p.locality, p.region].filter(Boolean).join(", "), typeof p.distance_km === "number" ? km(p.distance_km) : null].filter(Boolean).join(", ")}
+                  </p>
+                  <p className="mt-2.5 text-[14px] leading-relaxed text-fg-muted">{p.why}</p>
+                </li>
+              ))}
+            </ul>
+            <p className={`mt-5 ${NOTE}`}>{sourcesLine(scan.enrich)} Names and places only; nobody is contacted by this page.</p>
+          </Section>
+        ) : stage("prospects") === "skipped" ? (
+          <Section title="Businesses like your buyers" lead="No close match near you in our business map or directory yet. On a call we pull them live." />
+        ) : null
+      ) : null}
+
+      {readable ? (
+        stage("email") === "running" ? (
+          <Pending what="Writing a first email" />
+        ) : scan.narrative?.email ? (
+          <Section title="A first email, written for one of them" lead="Built from your site's own words, ready to adapt and send.">
+            <div className="overflow-hidden rounded-xl bg-ops-raised ring-1 ring-white/[0.08]">
+              <dl className="space-y-1.5 border-b border-white/[0.06] px-5 py-4 text-[14px]">
+                {scan.narrative.email.to ? (
+                  <div className="flex gap-4">
+                    <dt className="w-16 shrink-0 text-fg-dim">To</dt>
+                    <dd className="min-w-0 text-fg">{scan.narrative.email.to}</dd>
+                  </div>
+                ) : null}
+                <div className="flex gap-4">
+                  <dt className="w-16 shrink-0 text-fg-dim">Subject</dt>
+                  <dd className="min-w-0 font-medium text-fg">{scan.narrative.email.subject}</dd>
+                </div>
+              </dl>
+              <p className="whitespace-pre-wrap px-5 py-5 text-[15px] leading-[1.7] text-fg-muted">{scan.narrative.email.body}</p>
+            </div>
+          </Section>
+        ) : null
+      ) : null}
+    </article>
   );
 }

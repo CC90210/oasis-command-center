@@ -323,11 +323,11 @@ async function main() {
     const by = new Map(res.map((c) => [c.key, c]));
     for (const k of ["click_to_call", "email_link", "contact_form", "social_links", "meta_description"] as const) {
       assert.equal(by.get(k)?.status, "unknown", k);
-      assert.equal(by.get(k)?.detail, "Not found in what was read, but only the first 600 KB of the home page was read, so it may be in the rest.");
+      assert.equal(by.get(k)?.detail, "Not found in what was read, but the home page is too long to read whole (600 KB) and only part of it was read, so it may be in the rest.");
     }
     assert.equal(by.get("title")?.status, "yes", "what was found is still found");
     assert.equal(by.get("mobile_viewport")?.status, "yes");
-    assert.match(by.get("html_size")?.detail ?? "", /600 KB or more/);
+    assert.match(by.get("html_size")?.detail ?? "", /at least 600 KB/);
     const b = briefMod.assembleBrief({ builtAt: BUILT, business: { name: "Acme", type: "local_service" }, form: null, site: { target: acme, checks: res, pagesRead: 1, notes: [] } });
     assert.ok(!b.facts.some((f) => f.id === "site:click_to_call" || f.id === "site:social_links"), "an absence in a cut-off page is not a fact");
     assert.ok(!b.hypotheses.some((h) => h.id === "no-tap-to-call"));
@@ -649,9 +649,64 @@ async function main() {
   await check("a page is read up to the size cap; the time budget stops what is left", async () => {
     const big = `<html><title>Big</title><body>${"x".repeat(fetchMod.MAX_PAGE_BYTES + 50_000)}</body></html>`;
     const r = await fetchMod.readPage("https://big.ca/", deps(fakeWeb({ "https://big.ca/": { body: big } })), { accept: "html", deadline: clock + 1_000_000 });
-    assert.ok(r.ok && r.page.truncated && r.page.bytes === fetchMod.MAX_PAGE_BYTES);
+    // The text kept is the cap; `bytes` is what came over the wire (the page-size check reads it).
+    assert.ok(r.ok && r.page.truncated && r.page.html.length === fetchMod.MAX_PAGE_BYTES && r.page.bytes === big.length);
+    const huge = `<html><body>${"y".repeat(fetchMod.RAW_PAGE_BYTES + 10_000)}</body></html>`;
+    const capped = await fetchMod.readPage("https://huge.ca/", deps(fakeWeb({ "https://huge.ca/": { body: huge } })), { accept: "html", deadline: clock + 1_000_000 });
+    assert.ok(capped.ok && capped.page.truncated && capped.page.bytes === fetchMod.RAW_PAGE_BYTES, "no more than RAW_PAGE_BYTES is downloaded");
     const late = await fetchMod.readPage("https://big.ca/", deps(fakeWeb({})), { accept: "html", deadline: clock - 1 });
     assert.deepEqual(late.ok ? null : late.error, "out_of_time");
+  });
+  await check("a theme's inline CSS does not use up the read: the page's own content past it is read (blyssofficial.com, 2026-11-28)", async () => {
+    // A Shopify-shaped home page: 700 KB of theme CSS before the first word, the phone link after it.
+    const css = `.a{color:red}`.repeat(55_000);
+    const shop = `<html><head><title>Shop</title><style>${css}</style><style media="print">${css.slice(0, 1_000)}</style></head><body><a href="tel:+17055550100">Call 705 555 0100</a></body></html>`;
+    assert.ok(shop.length > fetchMod.MAX_PAGE_BYTES, "the fixture is past the old window");
+    const r = await fetchMod.readPage("https://shop.ca/", deps(fakeWeb({ "https://shop.ca/": { body: shop } })), { accept: "html", deadline: clock + 1_000_000 });
+    assert.ok(r.ok, "read");
+    if (!r.ok) return;
+    assert.equal(r.page.truncated, false, "the whole page fits once its CSS is set aside");
+    assert.equal(r.page.bytes, shop.length, "the size is the page's real size");
+    assert.ok(r.page.html.includes('href="tel:+17055550100"'), "the phone link past the CSS is read");
+    assert.ok(r.page.html.includes("<style></style>") && r.page.html.includes('<style media="print"></style>'), "the tags stay, emptied");
+    const checks = checksMod.runSiteChecks({ pages: [r.page], https: { served: true, httpRedirects: true }, sitemap: null });
+    assert.equal(checks.find((c) => c.key === "click_to_call")?.status, "yes", "tap-to-call is found, not 'not known'");
+    // A style the read cut off before it closed is cut at its tag; text is never kept from inside CSS.
+    assert.equal(fetchMod.slimHtml(`<p>a</p><style>b{} <p>c</p>`, true), "<p>a</p><style>");
+    assert.equal(fetchMod.slimHtml(`<STYLE type="text/css">x</STYLE><p>y</p>`), `<STYLE type="text/css"></STYLE><p>y</p>`);
+    // Inline SVG is emptied too; the link around an icon stays (social profiles are read from it).
+    assert.equal(fetchMod.slimHtml(`<a href="https://instagram.com/acme"><svg viewBox="0 0 24 24"><path d="M1 2L3 4"/></svg></a>`), `<a href="https://instagram.com/acme"><svg viewBox="0 0 24 24"></svg></a>`);
+    assert.equal(fetchMod.slimHtml(`<p>a</p><svg><path d="M1`, true), "<p>a</p><svg>", "an icon the read cut off is cut at its tag");
+    assert.equal(fetchMod.slimHtml(`<style>x</style><p>a</p><svg>y`, true), "<style></style><p>a</p><svg>", "both kinds at once");
+    assert.equal(fetchMod.slimHtml(`<svg><style>.a{}</style><path/></svg><p>b</p>`), "<svg></svg><p>b</p>", "a style inside an icon goes with it");
+    // On a page read whole, an opener with no closer is a stray "<svg" (in a script, say): nothing after it is lost.
+    assert.equal(fetchMod.slimHtml(`<script>el.innerHTML = "<svg";</script><a href="tel:1">Call</a>`), `<script>el.innerHTML = "<svg";</script><a href="tel:1">Call</a>`);
+    assert.equal(fetchMod.slimHtml(`<svg-icon name="x"></svg-icon><p>c</p><svg>d</svg>`), `<svg-icon name="x"></svg-icon><p>c</p><svg></svg>`, "a custom element is not an svg");
+    // Thousands of unclosed openers stay fast (a regex scanned to the end once per opener).
+    const hostile = `${"<svg ".repeat(150_000)}tail`;
+    const started = Date.now();
+    assert.equal(fetchMod.slimHtml(hostile), hostile, "a whole page keeps everything");
+    assert.ok(Date.now() - started < 1_500, `slimHtml took ${Date.now() - started} ms on 150,000 unclosed openers`);
+    // blyssofficial.com's About page: 1.2 MB, 711 KB of it one illustration, the contact link after it.
+    const art = `<svg viewBox="0 0 900 900">${`<path d="M${"1 2 ".repeat(40)}Z"/>`.repeat(4_400)}</svg>`;
+    const about = `<html><head><title>About</title></head><body>${art}<p>Questions? <a href="tel:+17055550100">Call us</a></p></body></html>`;
+    assert.ok(about.length > fetchMod.MAX_PAGE_BYTES, "the fixture is past the old window");
+    const read = await fetchMod.readPage("https://shop.ca/about", deps(fakeWeb({ "https://shop.ca/about": { body: about } })), { accept: "html", deadline: clock + 1_000_000 });
+    assert.ok(read.ok && !read.page.truncated && read.page.html.includes('href="tel:+17055550100"'), "a page heavy with illustrations is read to its end");
+    // A cut product page is the home page's template: it leaves nothing a visitor acts on unsaid, while a
+    // cut contact page still does (one 1.5 MB product page made five checks "not known", 2026-11-29).
+    const home = page("https://shop.ca/", `<html><head><title>Shop</title></head><body><a href="/pages/contact">Contact</a><p>Plant-based soap.</p></body></html>`);
+    const product = page("https://shop.ca/products/soap", "<html><body>" + "z".repeat(600_000), { truncated: true, bytes: 1_500_000 });
+    const contact = page("https://shop.ca/pages/contact", "<html><body>" + "z".repeat(600_000), { truncated: true, bytes: 1_500_000 });
+    const sure = checksMod.runSiteChecks({ pages: [home, product], https: { served: true, httpRedirects: true }, sitemap: null });
+    assert.equal(sure.find((c) => c.key === "click_to_call")?.status, "no", "a cut product page does not hide a missing phone link");
+    assert.equal(sure.find((c) => c.key === "social_links")?.status, "no");
+    const unsure = checksMod.runSiteChecks({ pages: [home, contact], https: { served: true, httpRedirects: true }, sitemap: null });
+    assert.equal(unsure.find((c) => c.key === "click_to_call")?.status, "unknown", "a cut contact page still does");
+    assert.ok(checksMod.isItemPage("https://shop.ca/collections/all") && checksMod.isItemPage("https://shop.ca/blogs/news/x") && !checksMod.isItemPage("https://shop.ca/pages/contact") && !checksMod.isItemPage("https://shop.ca/store-locator"));
+    // robots.txt and other text are read as they are.
+    const robots = await fetchMod.readPage("https://shop.ca/robots.txt", deps(fakeWeb({ "https://shop.ca/robots.txt": { body: "<style>x</style>", type: "text/plain" } })), { accept: "text", deadline: clock + 1_000_000 });
+    assert.ok(robots.ok && robots.page.html === "<style>x</style>", "only HTML pages have their CSS set aside");
   });
   await check("a page left unread for lack of time says so, never that its robots.txt could not be read", async () => {
     // The time runs out right after the home page, which links to a page on www. (another host, whose robots.txt is not read yet).

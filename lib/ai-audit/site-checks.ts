@@ -191,7 +191,21 @@ const PLATFORM: ReadonlyArray<readonly [name: string, signs: readonly RegExp[]]>
   ["Weebly", [/\bweebly\.com/i, /editmysite\.com/i]],
   ["HubSpot CMS", [/\bhs-sites\.com/i, /hubspotusercontent/i]],
   ["Framer", [/framerusercontent\.com/i]],
-  ["BigCommerce", [/cdn\d{0,3}\.bigcommerce\.com/i]],
+  // Store engines, each with two kinds of sign, so a store is told apart from a site that only links to one
+  // (lib/site-scan/score.ts sellsOnline, and the matching engine's commerce rule, read "built on" from here).
+  // A Stencil storefront also declares itself in its template (`var BCData`, a bigcommerce.stencil meta tag);
+  // BigCommerce's own marketing site loads files from its CDN and declares neither (checked 2026-11-29).
+  ["BigCommerce", [/cdn\d{0,3}\.bigcommerce\.com/i, /\bvar BCData\b|["']bigcommerce\.stencil["']/]],
+  // WooCommerce marks every page of a site it is active on (its files, a body class, its scripts), shop or
+  // not: a studio that sells a few passes has them too. The second sign is a shop on the page itself:
+  // products, a cart, a link into the store.
+  ["WooCommerce", [
+    /\/wp-content\/plugins\/woocommerce\/|\bwoocommerce-no-js\b|\bwc_add_to_cart_params\b/i,
+    /\bwoocommerce-page\b|\badd_to_cart_button\b|\bwoocommerce-loop-product__|\bwc-block-(?:grid__product|mini-cart|components-product)|\bwp-block-woocommerce-|\bcart-contents\b|\bwc-cart-fragments\b|href=["'][^"']*\/(?:cart|product|product-category)\//i,
+  ]],
+  ["Magento", [/\/static\/(?:version\d+\/)?frontend\//i, /\bdata-mage-init\b|\bMagento_[A-Z][A-Za-z]+\//]],
+  ["PrestaShop", [/\bvar\s+prestashop\s*=/i, /\/modules\/ps_[a-z_]+\//i]],
+  ["Ecwid", [/app\.ecwid\.com\/script\.js/i, /\bxProductBrowser\s*\(|\bEcwid\.OnAPILoaded\b/]],
   ["Drupal", [/\/sites\/default\/files\//i]],
   ["Next.js", [/\/_next\/static\//i]],
 ];
@@ -541,13 +555,46 @@ function fromCodePoint(n: number): string {
 }
 
 /**
+ * Named entities that titles and short text use in practice. Shopify writes "Contact &ndash; blyss"
+ * (live scan 2026-11-28, shown raw in the feed and the browser frame); French-Canadian sites write
+ * "Caf&eacute;". The characters are plain string literals, which the build escapes (only regex
+ * literals and tagged templates must avoid them: tests/worker-source-one-byte). Each lowercase
+ * letter's capital is derived below ("Eacute").
+ */
+const NAMED_ENTITIES: Readonly<Record<string, string>> = (() => {
+  const marks: Record<string, string> = {
+    ndash: "–", mdash: "—", hellip: "…", lsquo: "‘", rsquo: "’", sbquo: "‚",
+    ldquo: "“", rdquo: "”", bdquo: "„", laquo: "«", raquo: "»", lsaquo: "‹",
+    rsaquo: "›", middot: "·", bull: "•", trade: "™", reg: "®", copy: "©",
+    deg: "°", times: "×", euro: "€", pound: "£", cent: "¢", yen: "¥",
+    sect: "§", dagger: "†", prime: "′", ensp: " ", emsp: " ", thinsp: " ", shy: "",
+    zwj: "", zwnj: "", iexcl: "¡", iquest: "¿", ordm: "º", ordf: "ª",
+  };
+  const letters: Record<string, string> = {
+    agrave: "à", aacute: "á", acirc: "â", atilde: "ã", auml: "ä", aring: "å",
+    aelig: "æ", ccedil: "ç", egrave: "è", eacute: "é", ecirc: "ê", euml: "ë",
+    igrave: "ì", iacute: "í", icirc: "î", iuml: "ï", ntilde: "ñ", ograve: "ò",
+    oacute: "ó", ocirc: "ô", otilde: "õ", ouml: "ö", oslash: "ø", ugrave: "ù",
+    uacute: "ú", ucirc: "û", uuml: "ü", yacute: "ý", yuml: "ÿ", oelig: "œ",
+  };
+  const out: Record<string, string> = { ...marks, szlig: "ß" };
+  for (const [name, ch] of Object.entries(letters)) {
+    out[name] = ch;
+    out[name[0].toUpperCase() + name.slice(1)] = ch.toUpperCase();
+  }
+  return out;
+})();
+
+/**
  * Entities in a short piece of text (a title, an attribute), numeric ones included: Squarespace
  * writes "Harper&#39;s" and "&#124;". `&amp;` last, so "&amp;#124;" reads as the text "&#124;".
+ * An unknown name is left as written.
  */
 export function decodeEntities(s: string): string {
   return s
     .replace(/&#(\d{1,7});/g, (_, d: string) => fromCodePoint(Number(d)))
     .replace(/&#x([0-9a-f]{1,6});/gi, (_, h: string) => fromCodePoint(parseInt(h, 16)))
+    .replace(/&([A-Za-z][A-Za-z0-9]{1,7});/g, (whole, name: string) => (Object.prototype.hasOwnProperty.call(NAMED_ENTITIES, name) ? NAMED_ENTITIES[name] : whole))
     .replace(/&quot;/g, '"')
     .replace(/&apos;/g, "'")
     .replace(/&nbsp;/g, " ")
@@ -841,9 +888,16 @@ export function runSiteChecks(input: {
   const checks: SiteCheck[] = [];
 
   // Why a "no" cannot be said, when it cannot: part of a page was not read...
-  const cutAt = (p: PageSnapshot | undefined) => (p ? `only the first ${kb(p.bytes)} of ${p === home ? "the home page" : p.finalUrl} was read` : null);
+  // A cut page may have been downloaded whole and its text cut, or downloaded in part: "only part" is
+  // true of both, where "only the first 1.1 MB" was not (the page is 1.1 MB, all of it downloaded).
+  const cutAt = (p: PageSnapshot | undefined) => (p ? `${p === home ? "the home page" : p.finalUrl} is too long to read whole (${kb(p.bytes)}) and only part of it was read` : null);
   const homeCut = cutAt(home.truncated ? home : undefined);
   const anyCut = cutAt(pages.find((p) => p.truncated));
+  // For what a visitor acts on (a phone or email link, a form, booking, a social profile), a cut product,
+  // collection or blog page leaves nothing unsaid: it is the home page's template, header and footer
+  // included, and the home page was read whole. One 1.5 MB Shopify product page made all five "not known"
+  // on blyssofficial.com (2026-11-29). The home page and the pages a buyer acts on still count when cut.
+  const actCut = cutAt(pages.find((p) => p.truncated && (p === home || !isItemPage(p.finalUrl))));
   // ...a page has more links than are read (the home page's are where the pages to read were chosen from)...
   const linksCapped = first(...readings.map((r) => r.linksCapped));
   // ...or the page the home page links to for it could not be read.
@@ -892,10 +946,10 @@ export function runSiteChecks(input: {
   checks.push(yesNo("meta_description", !!description, "The home page has a search description.", "The home page has no search description, so search engines write their own snippet.", [], description ? { url: home.finalUrl, excerpt: description.content.slice(0, 160) } : null, false, first(homeCut, metaCapped)));
 
   const tel = firstLink(readings, (h) => /^tel:/i.test(h));
-  checks.push(yesNo("click_to_call", !!tel, "A phone number on the site can be tapped to call.", `None of ${read} has a tap-to-call phone link.`, [], tel ? { url: tel.page.finalUrl, excerpt: excerptAt(tel.page.html, tel.index, 60) } : null, js, first(anyCut, linksCapped, contactUnread)));
+  checks.push(yesNo("click_to_call", !!tel, "A phone number on the site can be tapped to call.", `None of ${read} has a tap-to-call phone link.`, [], tel ? { url: tel.page.finalUrl, excerpt: excerptAt(tel.page.html, tel.index, 60) } : null, js, first(actCut, linksCapped, contactUnread)));
 
   const mail = firstLink(readings, (h) => /^mailto:/i.test(h));
-  checks.push(yesNo("email_link", !!mail, "The site has an email link.", `None of ${read} has an email link.`, [], mail ? { url: mail.page.finalUrl, excerpt: excerptAt(mail.page.html, mail.index, 60) } : null, js, first(anyCut, linksCapped, contactUnread)));
+  checks.push(yesNo("email_link", !!mail, "The site has an email link.", `None of ${read} has an email link.`, [], mail ? { url: mail.page.finalUrl, excerpt: excerptAt(mail.page.html, mail.index, 60) } : null, js, first(actCut, linksCapped, contactUnread)));
 
   const forms = contactForms(readings);
   checks.push(
@@ -909,11 +963,11 @@ export function runSiteChecks(input: {
         }
       : !js && forms.unsure
         ? { key: "contact_form", status: "unknown", detail: forms.unsure, found: [], evidence: null }
-        : yesNo("contact_form", false, "", `None of ${read} has a contact form.`, [], null, js, first(anyCut, forms.capped, homeReading.linksCapped, contactUnread)),
+        : yesNo("contact_form", false, "", `None of ${read} has a contact form.`, [], null, js, first(actCut, forms.capped, homeReading.linksCapped, contactUnread)),
   );
 
   const booking = findAll(readings, BOOKING);
-  checks.push(yesNo("online_booking", booking.found.length > 0, `Visitors can book online (${booking.found.join(", ")}).`, `No online booking tool was found on ${read}.`, booking.found, booking.evidence, js, first(anyCut, homeReading.linksCapped, notRead("booking"))));
+  checks.push(yesNo("online_booking", booking.found.length > 0, `Visitors can book online (${booking.found.join(", ")}).`, `No online booking tool was found on ${read}.`, booking.found, booking.evidence, js, first(actCut, homeReading.linksCapped, notRead("booking"))));
 
   const chat = findAll(readings, CHAT);
   checks.push(yesNo("live_chat", chat.found.length > 0, `The site has live chat (${chat.found.join(", ")}).`, `No live chat tool was found on ${read}.`, chat.found, chat.evidence, js, anyCut));
@@ -941,7 +995,7 @@ export function runSiteChecks(input: {
       social.evidence ??= { url: r.page.finalUrl, excerpt: link.href.slice(0, 200) };
     }
   }
-  checks.push(yesNo("social_links", social.found.length > 0, `The site links to ${social.found.join(", ")}.`, `None of ${read} links to a social profile.`, social.found, social.evidence, js, first(anyCut, linksCapped)));
+  checks.push(yesNo("social_links", social.found.length > 0, `The site links to ${social.found.join(", ")}.`, `None of ${read} links to a social profile.`, social.found, social.evidence, js, first(actCut, linksCapped)));
 
   const sm = input.sitemap;
   checks.push(
@@ -957,7 +1011,7 @@ export function runSiteChecks(input: {
   checks.push({
     key: "html_size",
     status: "yes",
-    detail: `The home page's HTML is ${kb(home.bytes)}${home.truncated ? " or more (reading stopped at the limit)" : ""}. Images and scripts are not counted.`,
+    detail: `The home page's HTML is ${home.truncated ? "at least " : ""}${kb(home.bytes)}. Images and scripts are not counted.`,
     found: [],
     evidence: { url: home.finalUrl, excerpt: `${home.bytes} bytes` },
   });
@@ -971,12 +1025,56 @@ export function runSiteChecks(input: {
   return checks;
 }
 
+/**
+ * A policy or legal page is never a buyer's next page. "terms-of-service" matched "service" and
+ * was read as the services page (blyssofficial.com, 2026-11-28): its H1 became the business's
+ * headline and the state consumer-affairs phone number in its fine print became the business's
+ * phone. Narrow on purpose, path segment by segment and the link text as a whole: a fence company's
+ * "/privacy-fences", a bakery's "/cookies", a broker's "/insurance-policies", a law firm's
+ * "/legal-services" and an accountant's "/tax-returns" are all real pages to read.
+ */
+// One word is a legal page only as the whole segment or the whole link text: /privacy-fences, /cookies (a
+// bakery), /insurance-policies and /legal-services are a business's own pages. A legal phrase is one
+// wherever it stands between word breaks: /website-terms-of-service, /booking-terms-and-conditions,
+// "Terms of Service & Privacy".
+const LEGAL_WORD_SEGMENT = /^(?:privacy|terms|tos|legal|disclaimer|imprint|impressum|gdpr|ccpa)$/i;
+const LEGAL_PHRASE_SEGMENT = /(?:^|[-_.])(?:(?:privacy|cookie|refund|returns?|shipping|terms)[-_](?:policy|policies|notice|statement)|terms[-_](?:of[-_](?:service|use|sale)|and[-_]conditions)|legal[-_](?:notice|information|mentions)|mentions[-_]legales)(?:$|[-_.])/i;
+const LEGAL_TEXT = /^(?:(?:privacy (?:policy|notice|statement)|terms of (?:service|use|sale)|terms (?:and|&) conditions|(?:refund|returns?|shipping|cookie) polic(?:y|ies)|cookie (?:settings|preferences)|legal notice|accessibility statement)\b.*|privacy|terms|legal|disclaimer|imprint|impressum)$/i;
+/** A page's file name without its extension: /terms-of-service.html is the same page as /terms-of-service. */
+const PAGE_EXT = /\.(?:s?html?|php|aspx?|jsp)$/i;
+
+export function isLegalPage(pathname: string, text: string): boolean {
+  let path = pathname;
+  try {
+    path = decodeURIComponent(pathname);
+  } catch {
+    // a malformed escape: read the path as written
+  }
+  const legalSegment = (seg: string) => {
+    const name = seg.replace(PAGE_EXT, "");
+    return LEGAL_WORD_SEGMENT.test(name) || LEGAL_PHRASE_SEGMENT.test(name);
+  };
+  return path.split("/").some(legalSegment) || LEGAL_TEXT.test(text.replace(/\s+/g, " ").trim());
+}
+
+/** One page of many of its kind (a product, a collection, a blog post), built on the home page's template. */
+const ITEM_PATH = /\/(?:products?|collections?|shop|store|items?|blogs?|news|posts?|articles?)(?:\/|$)/i;
+
+export function isItemPage(url: string): boolean {
+  try {
+    return ITEM_PATH.test(new URL(url).pathname);
+  } catch {
+    return false;
+  }
+}
+
 /** Links worth reading after the home page: contact, booking, services, pricing, about, FAQ. At most `max`, one per kind first, each with the kind it was chosen as. */
 export function pagesToRead(home: PageSnapshot, sameSite: (u: URL) => boolean, max = 8): LinkedPage[] {
   const kinds: ReadonlyArray<readonly [PageKind, RegExp]> = [
     ["contact", /contact|get-in-touch|reach-us/i],
     ["booking", /book|booking|appointment|schedule|reserve|reservation/i],
-    ["services", /service|what-we-do|treatments|menu|offerings/i],
+    // A shop's catalogue is its services page: what it sells, in its own words.
+    ["services", /service|what-we-do|treatments|menu|offerings|\/collections?(?:\/|\s|$)|\bshop\b|catalog/i],
     ["pricing", /pric|rates|fees|packages|plans|quote|estimate/i],
     ["about", /about|team|our-story|who-we-are/i],
     ["faq", /faq|questions/i],
@@ -1000,6 +1098,7 @@ export function pagesToRead(home: PageSnapshot, sameSite: (u: URL) => boolean, m
     if (key.length > MAX_URL_CHARS) continue;
     if (seen.has(key)) continue;
     const text = `${u.pathname} ${link.text}`;
+    if (isLegalPage(u.pathname, link.text)) continue;
     const kind = kinds.find(([, re]) => re.test(text));
     if (!kind) continue;
     seen.add(key);

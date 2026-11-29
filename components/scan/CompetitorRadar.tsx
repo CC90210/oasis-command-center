@@ -40,8 +40,8 @@ export function CompetitorRadar({ events }: { events: ScanEvent[] }) {
   if (!dots.length) return null;
   const notes = [...new Set(dots.map((d) => d.note).filter((n): n is string => !!n))];
   return (
-    <figure className="border border-ops-edge bg-ops-panel p-4">
-      <p className="font-data text-[10px] uppercase tracking-[0.24em] text-signal">Around you</p>
+    <figure className="rounded-xl bg-ops-panel/80 p-4 ring-1 ring-white/[0.07]">
+      <p className="font-display text-[15px] font-semibold tracking-[-0.01em] text-fg">Doing the same work nearby</p>
       <svg viewBox="-110 -110 220 220" className="mx-auto mt-3 w-full max-w-[260px]" role="img" aria-label={`${dots.length} businesses doing the same work nearby`}>
         {RINGS_KM.map((km) => (
           <g key={km}>
@@ -56,7 +56,7 @@ export function CompetitorRadar({ events }: { events: ScanEvent[] }) {
           const rad = ((d.bearing - 90) * Math.PI) / 180;
           const r = radiusFor(d.km);
           return (
-            <motion.g key={d.id} initial={reduce ? false : { opacity: 0, scale: 0.4 }} animate={{ opacity: 1, scale: 1 }} transition={{ delay: reduce ? 0 : i * 0.05, duration: 0.35 }}>
+            <motion.g key={d.id} initial={reduce ? false : { scale: 0 }} animate={{ scale: 1 }} transition={{ delay: reduce ? 0 : i * 0.05, type: "spring", stiffness: 380, damping: 16 }}>
               <circle cx={Math.cos(rad) * r} cy={Math.sin(rad) * r} r="3" className="fill-status-warm">
                 <title>{`${d.name}, ${d.km.toFixed(1)} km`}</title>
               </circle>
@@ -64,7 +64,7 @@ export function CompetitorRadar({ events }: { events: ScanEvent[] }) {
           );
         })}
       </svg>
-      <ol className="mt-3 space-y-1 font-data text-[11px]">
+      <ol className="mt-3 space-y-1 text-[13px]">
         {dots
           .slice()
           .sort((a, b) => a.km - b.km)
@@ -76,7 +76,7 @@ export function CompetitorRadar({ events }: { events: ScanEvent[] }) {
             </li>
           ))}
       </ol>
-      {notes.length ? <figcaption className="mt-3 text-[10px] leading-snug text-fg-dim">{notes.join(" · ")}</figcaption> : null}
+      {notes.length ? <figcaption className="mt-3 text-[11.5px] leading-snug text-fg-dim">{notes.join(" ")}</figcaption> : null}
     </figure>
   );
 }

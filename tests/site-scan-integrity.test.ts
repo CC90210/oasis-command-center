@@ -12,7 +12,7 @@ import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createClient } from "@libsql/client";
-import { scoreFacts } from "../lib/site-scan/score";
+import { PARTIAL_DETAIL, scoreFacts } from "../lib/site-scan/score";
 import { baseNarrative } from "../lib/site-scan/narrative";
 import { claimKeyFor } from "../lib/site-scan/claim";
 import { formLinkMacMatches } from "../lib/form-links";
@@ -61,6 +61,30 @@ function scoring() {
   assert.equal(conversion.score, 57);
   // 20 points over 70 readable, at 30% weight: 20 x 30 / 70 = 8.6, shown as 9 (was 6 on the raw scale).
   assert.equal(s.fixes.find((f) => f.key === "contact_form")?.impact, 9, "a fix is worth the move on the displayed scale");
+  assert.equal(conversion.partial, undefined, "a pillar mostly read is not partial");
+
+  // Half of a pillar unreadable and nothing found missing: a partial score the page shows as such,
+  // never a plain 100 beside "unreadable" (blyssofficial.com, 2026-11-28).
+  const half = scoreFacts(facts({}, [check("click_to_call", "yes"), check("contact_form", "unknown"), check("online_booking", "unknown"), check("live_chat", "yes")])).pillars.find((p) => p.key === "conversion")!;
+  assert.equal(half.score, 100);
+  assert.equal(half.partial, true);
+  assert.equal(half.detail, PARTIAL_DETAIL);
+
+  // An online store is not told to take bookings (blyssofficial.com, 2026-11-29: "Online booking" was
+  // its biggest fix once its pages were read whole); a service business still is.
+  const built: SiteCheck = { key: "platform", status: "yes", detail: "The site is built on Shopify.", found: ["Shopify"], evidence: null };
+  const shop = scoreFacts(facts({}, [built, check("click_to_call", "yes"), check("contact_form", "yes"), check("online_booking", "no"), check("live_chat", "yes")]));
+  assert.ok(!shop.fixes.some((f) => f.key === "online_booking"), "no booking fix for a shop");
+  assert.equal(shop.pillars.find((p) => p.key === "conversion")!.score, 100, "booking does not count against a shop");
+  const salon = scoreFacts(facts({}, [check("click_to_call", "yes"), check("contact_form", "yes"), check("online_booking", "no"), check("live_chat", "yes")]));
+  assert.ok(salon.fixes.some((f) => f.key === "online_booking"), "a service business still is");
+  assert.equal(salon.pillars.find((p) => p.key === "conversion")!.score, 70);
+  // Only a site BUILT ON a store platform is a store: a plumber with a Shopify Buy Button still books jobs.
+  const buyButton: SiteCheck = { key: "platform", status: "yes", detail: "The site is built on WordPress, and shows signs of Shopify.", found: ["WordPress", "Shopify"], evidence: null };
+  const plumber = scoreFacts(facts({}, [buyButton, check("click_to_call", "yes"), check("contact_form", "yes"), check("online_booking", "no"), check("live_chat", "yes")]));
+  assert.ok(plumber.fixes.some((f) => f.key === "online_booking"), "signs of a store platform are not a store");
+  const woo: SiteCheck = { key: "platform", status: "yes", detail: "The site is built on WordPress and WooCommerce.", found: ["WordPress", "WooCommerce"], evidence: null };
+  assert.ok(!scoreFacts(facts({}, [woo, check("online_booking", "no"), check("click_to_call", "yes")])).fixes.some((f) => f.key === "online_booking"), "a WooCommerce store is a store");
 
   // An unread site has no score at all, not 0/100, and the narrative says so.
   const unread = facts({ site: { unread: "no_answer", pages_read: 0, notes: [], https_served: false, response_ms: null, html_kb: null }, signals: null }, []);
