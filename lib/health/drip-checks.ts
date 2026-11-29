@@ -21,6 +21,12 @@ type Db = ReturnType<typeof getServiceSupabase>;
 
 export type DripCheck = {
   id: string;
+  /**
+   * A plain-words page headline ("Scheduled job results"). The runner puts it
+   * after FAILING / RECOVERED and moves the id to a later line. Without one the
+   * id is the headline, as it always was.
+   */
+  title?: string;
   severity: "critical" | "high" | "medium";
   rule: CheckRule;
   /**

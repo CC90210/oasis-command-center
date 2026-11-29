@@ -170,6 +170,16 @@ function esc(s: string): string {
 }
 
 /**
+ * A page's headline: the check's plain title when it has one, else its id. A
+ * titled page keeps the id on a later line, so the page can still be traced to
+ * health_check_runs and the board.
+ */
+function pageHeadline(check: Pick<DripCheck, "id" | "title">): { head: string; idLine: string | null } {
+  const title = check.title?.trim();
+  return title ? { head: esc(title), idLine: esc(check.id) } : { head: esc(check.id), idLine: null };
+}
+
+/**
  * Plain-English second line for a RECOVERED Telegram notice.
  *
  * `evaluate()` sets `reason: "none observed"` on every `must_be_zero` check
@@ -357,10 +367,11 @@ export async function runHealthChecks(
         let permanentFailure = false;
         let retryAtMs = 0;
         const recoveryLine = recoveryDetail(check, result);
+        const recoveredHeadline = pageHeadline({ id: result.id, title: check.title });
         if (!await claimDelivery()) continue;
         for (const lane of owed) {
           const r: TelegramDelivery = await send(
-            `🟢 <b>RECOVERED</b> — ${esc(result.id)}\n${esc(recoveryLine)}`,
+            `🟢 <b>RECOVERED</b> — ${recoveredHeadline.head}\n${esc(recoveryLine)}${recoveredHeadline.idLine ? `\n<i>${recoveredHeadline.idLine}</i>` : ""}`,
             { lane },
           ).catch(() => ({ ok: false, delivery: "unknown" as const }));
           if (!r.ok) stillOwed.push(lane);
@@ -435,10 +446,11 @@ export async function runHealthChecks(
     );
     if (!decision.send) continue;
 
+    const headline = pageHeadline({ id: result.id, title: check.title });
     const body =
-      `${SEV_ICON[result.verdict]} <b>${esc(result.verdict.toUpperCase())}</b> — ${esc(result.id)}\n` +
+      `${SEV_ICON[result.verdict]} <b>${esc(result.verdict.toUpperCase())}</b> — ${headline.head}\n` +
       `${esc(check.describe(result))}\n` +
-      `<i>next check in 15 min · re-alerts in ${decision.windowH}h if still bad</i>`;
+      `<i>${headline.idLine ? `${headline.idLine} · ` : ""}next check in 15 min · re-alerts in ${decision.windowH}h if still bad</i>`;
     // Delivery counts as successful if ANY lane took it. The ladder exists to
     // stop re-sending every 15 minutes; one reachable audience is enough for
     // that, and the delivery self-test is what catches a dead channel.

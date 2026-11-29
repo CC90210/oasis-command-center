@@ -10,7 +10,9 @@ import "server-only";
  * database/turso/bravo__254_notification_log.sql.
  *
  * The Python agents write the same columns from their own notify modules. This file
- * is the Command Center's writer (sendTelegram's operator lane) and the one reader.
+ * is the Command Center's writer (sendTelegram's operator lane) and the one reader:
+ * the Automations page's list, and Bravo's session updates for the Chief of Staff
+ * work log (readSessionUpdates, lib/os/desk/work-log.ts).
  *
  * Before the migration is applied the table does not exist: a write is a quiet no-op,
  * a read says "not set up yet", and the purge reports notInstalled. Never a crash.
@@ -125,6 +127,32 @@ export async function recordNotification(
   }
 }
 
+const READ_COLUMNS = "id, agent, category, title, body, severity, bridge, delivered, detail, source, created_at";
+
+function notificationRow(r: Record<string, unknown>): NotificationRow {
+  return {
+    id: String(r.id),
+    agent: (isNotificationAgent(r.agent) ? r.agent : "bravo") as NotificationAgent,
+    category: r.category == null ? null : String(r.category),
+    title: String(r.title ?? ""),
+    body: r.body == null ? null : String(r.body),
+    severity: (r.severity === "warn" || r.severity === "urgent" ? r.severity : "info") as NotificationSeverity,
+    bridge: isNotificationAgent(r.bridge) ? r.bridge : null,
+    // libSQL over HTTP can return integers as strings.
+    delivered: Number(r.delivered) === 1,
+    detail: r.detail == null ? null : String(r.detail),
+    source: r.source == null ? null : String(r.source),
+    created_at: String(r.created_at ?? ""),
+  };
+}
+
+function readFailure(err: unknown): NotificationRead {
+  const message = err instanceof Error ? err.message : String(err);
+  if (/no such table/i.test(message)) return { ok: false, reason: "not_installed" };
+  console.error("[notification-log] read failed:", message);
+  return { ok: false, reason: "read_failed" };
+}
+
 /** The newest notices for a workspace, optionally one agent's, newest first. */
 export async function readRecentNotifications(
   db: Client,
@@ -141,33 +169,53 @@ export async function readRecentNotifications(
   args.push(limit);
   try {
     const rs = await db.execute({
-      sql: `SELECT id, agent, category, title, body, severity, bridge, delivered, detail, source, created_at
-              FROM notification_log WHERE ${where} ORDER BY created_at DESC LIMIT ?`,
+      sql: `SELECT ${READ_COLUMNS} FROM notification_log WHERE ${where} ORDER BY created_at DESC LIMIT ?`,
       args,
     });
-    const rows = rs.rows.map((row) => {
-      const r = row as unknown as Record<string, unknown>;
-      return {
-        id: String(r.id),
-        agent: (isNotificationAgent(r.agent) ? r.agent : "bravo") as NotificationAgent,
-        category: r.category == null ? null : String(r.category),
-        title: String(r.title ?? ""),
-        body: r.body == null ? null : String(r.body),
-        severity: (r.severity === "warn" || r.severity === "urgent" ? r.severity : "info") as NotificationSeverity,
-        bridge: isNotificationAgent(r.bridge) ? r.bridge : null,
-        // libSQL over HTTP can return integers as strings.
-        delivered: Number(r.delivered) === 1,
-        detail: r.detail == null ? null : String(r.detail),
-        source: r.source == null ? null : String(r.source),
-        created_at: String(r.created_at ?? ""),
-      };
+    return { ok: true, rows: rs.rows.map((row) => notificationRow(row as unknown as Record<string, unknown>)) };
+  } catch (err) {
+    return readFailure(err);
+  }
+}
+
+/** How Bravo's session updates are titled ("Bravo update, Spark's captions": BEA scripts/notify.py). */
+export const SESSION_UPDATE_TITLE = "Bravo update";
+/** Bravo notices that are not session work: the morning brief and the email engine. */
+const NOT_SESSION_WORK = /daily_brief|email_engine/i;
+
+/**
+ * Bravo's session updates with created_at in [since, before), newest first: agent
+ * bravo, category system, a title starting "Bravo update", from any source but the
+ * morning brief or the email engine. The bounds are compared as text, so a bare
+ * date works ("2026-11-23"). The SQL narrows; the same rule is applied to the rows
+ * again here, so what comes back never depends on how the database compares text.
+ */
+export async function readSessionUpdates(
+  db: Pick<Client, "execute">,
+  tenantId: string,
+  opts: { since: string; before: string; limit?: number },
+): Promise<NotificationRead> {
+  const limit = Math.max(1, Math.min(opts.limit ?? 40, READ_MAX));
+  try {
+    const rs = await db.execute({
+      sql: `SELECT ${READ_COLUMNS} FROM notification_log
+             WHERE tenant_id = ? AND agent = 'bravo' AND category = 'system' AND title LIKE ?
+               AND created_at >= ? AND created_at < ?
+               AND instr(lower(COALESCE(source, '')), 'daily_brief') = 0
+               AND instr(lower(COALESCE(source, '')), 'email_engine') = 0
+             ORDER BY created_at DESC LIMIT ?`,
+      args: [tenantId, `${SESSION_UPDATE_TITLE}%`, opts.since, opts.before, limit],
     });
+    const rows = (rs.rows as unknown as Array<Record<string, unknown>>)
+      .filter((r) =>
+        r.agent === "bravo" &&
+        r.category === "system" &&
+        String(r.title ?? "").trim().toLowerCase().startsWith(SESSION_UPDATE_TITLE.toLowerCase()) &&
+        !NOT_SESSION_WORK.test(String(r.source ?? "")))
+      .map(notificationRow);
     return { ok: true, rows };
   } catch (err) {
-    const message = err instanceof Error ? err.message : String(err);
-    if (/no such table/i.test(message)) return { ok: false, reason: "not_installed" };
-    console.error("[notification-log] read failed:", message);
-    return { ok: false, reason: "read_failed" };
+    return readFailure(err);
   }
 }
 
