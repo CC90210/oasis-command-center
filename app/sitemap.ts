@@ -55,6 +55,9 @@ const PAGES: Record<string, PageMeta> = {
   "/onboarding": { priority: 0.8, freq: "monthly", lastmod: "2026-10-13" },
   "/contact": { priority: 0.8, freq: "monthly", lastmod: "2026-11-13" },
   "/about": { priority: 0.7, freq: "monthly", lastmod: "2026-07-31" },
+  // Free guides: checked and re-dated by hand (each guide says when), so lastmod moves with the check.
+  "/resources": { priority: 0.6, freq: "monthly", lastmod: "2026-11-29" },
+  "/resources/going-digital-ontario": { priority: 0.8, freq: "monthly", lastmod: "2026-11-29" },
   "/privacy": { priority: 0.3, freq: "yearly", lastmod: "2026-09-28" },
   "/terms": { priority: 0.3, freq: "yearly", lastmod: "2026-07-31" },
   "/dmca": { priority: 0.2, freq: "yearly", lastmod: "2026-09-30" },

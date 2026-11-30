@@ -65,6 +65,10 @@ export const MARKETING_PATHS = [
   "/onboarding",
   "/about",
   "/contact",
+  // Free guides a town or business centre can link to (app/(marketing)/resources): neutral, sourced, dated.
+  // Each guide is listed by itself too: the canonical helper and robots.txt name pages exactly.
+  "/resources",
+  "/resources/going-digital-ontario",
   // "/start" (the former /welcome entry-path page) was removed 2026-09-29 (F0
   // containment): it fed the developer install funnel (/configure, /download),
   // which cloned a repo that is now private. The page calls notFound().

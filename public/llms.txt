@@ -22,6 +22,8 @@ OASIS is a consultancy and product studio, not a self-serve SaaS signup. Engagem
 - [7-day onboarding](https://oasisai.work/onboarding): the application and delivery timeline from scope to launch.
 - [About](https://oasisai.work/about): the team and how the firm operates.
 - [Contact](https://oasisai.work/contact): how to reach OASIS. Email support@oasisai.work.
+- [Free guides](https://oasisai.work/resources): neutral, sourced guides for small businesses, each dated when it was last checked.
+- [Going digital in Ontario after CDAP](https://oasisai.work/resources/going-digital-ontario): what replaced the Canada Digital Adoption Program, and the free and low-cost help an Ontario small business can use to get online or start with AI, with the official link for each program and the date it was last checked.
 - [OASIS Desktop](https://oasisai.work/download): the desktop app for Mac, Windows and Linux. In private beta, with no public download; access is arranged per client.
 
 ## Legal
