@@ -4,7 +4,9 @@
  *
  * Public: a visitor has no session. Guards, in order: same origin, 5 scans per hour per address,
  * a honeypot a script fills, a body under 4 KB, and the audit's own address rules (public names
- * only; a social profile is told so). The response is immediate; the page then opens
+ * only; a social profile is told so). A partner site's server (lib/site-scan/partner.ts, Kelly
+ * McKenna Consulting) passes with its key instead of the same-origin check, is rate-limited by the
+ * visitor address it forwards, and gets no claim key. The response is immediate; the page then opens
  * GET /api/scan/:id/stream, which runs Tier 0 live (this route's after() is the fallback). Every
  * scan a visitor starts is a real run they watch, on a row of its own: a finished report of the
  * same site is never handed back, and never taken over (lib/site-scan/store.ts insertScan).
@@ -20,6 +22,7 @@ import { getTursoClient, tursoConfigured } from "@/lib/turso";
 import { claimKeyFor } from "@/lib/site-scan/claim";
 import { defaultTier0Deps, runTier0Live } from "@/lib/site-scan/run";
 import { claimTier0, insertScan, scanKeyOf, siteScanTablesInstalled } from "@/lib/site-scan/store";
+import { verifiedPartner } from "@/lib/site-scan/partner";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -33,8 +36,9 @@ const SCANS_PER_HOUR = 5;
 const STREAM_CLAIM_GRACE_MS = 2_000;
 
 export async function POST(req: Request): Promise<Response> {
-  if (!sameOrigin(req)) return json(403, { ok: false, error: "forbidden" });
-  const ip = clientIpFromHeaders(req.headers);
+  const partner = verifiedPartner(req.headers);
+  if (!partner && !sameOrigin(req)) return json(403, { ok: false, error: "forbidden" });
+  const ip = partner ? partner.clientIp : clientIpFromHeaders(req.headers);
   const limit = rateLimit({ key: `site-scan:create:${ip === "unknown" ? "no-ip" : ip}`, capacity: SCANS_PER_HOUR, refillPerSec: SCANS_PER_HOUR / 3600 });
   if (!limit.allowed) return json(429, { ok: false, error: "rate_limited", retry_in_sec: limit.resetIn });
   const body = await readCappedJson(req, 4_096);
@@ -78,5 +82,6 @@ export async function POST(req: Request): Promise<Response> {
       await runTier0Live(db, { tenantId: AI_AUDIT_TENANT_ID, scanId: row.id }, { ...defaultTier0Deps(), pagespeed: null });
     });
   }
-  return json(started ? 201 : 200, { ok: true, scan_id: row.id, joined: !started, claim_key: claimKeyFor(row.id) });
+  if (partner) console.info("[site-scan.create] partner scan", { partner: partner.slug, scanId: row.id, started });
+  return json(started ? 201 : 200, { ok: true, scan_id: row.id, joined: !started, ...(partner ? {} : { claim_key: claimKeyFor(row.id) }) });
 }
