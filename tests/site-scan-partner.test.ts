@@ -30,6 +30,11 @@ assert.equal(verifiedPartner(headers({ "x-scan-partner": " Kelly ", "x-scan-part
 assert.equal(verifiedPartner(kelly(), env)?.clientIp, "unknown");
 assert.equal(verifiedPartner(kelly({ "x-scan-partner-client-ip": "evil, 1.2.3.4" }), env)?.clientIp, "unknown");
 assert.equal(verifiedPartner(kelly({ "x-scan-partner-client-ip": "::" }), env)?.clientIp, "unknown");
+// The address must be one, not just look like one (CodeRabbit on #830).
+assert.equal(verifiedPartner(kelly({ "x-scan-partner-client-ip": "203.0.113.999" }), env)?.clientIp, "unknown");
+assert.equal(verifiedPartner(kelly({ "x-scan-partner-client-ip": "1.2.3" }), env)?.clientIp, "unknown");
+assert.equal(verifiedPartner(kelly({ "x-scan-partner-client-ip": "2001:::1" }), env)?.clientIp, "unknown");
+assert.equal(verifiedPartner(kelly({ "x-scan-partner-client-ip": "::ffff:203.0.113.9" }), env)?.clientIp, "::ffff:203.0.113.9");
 
 // No partner without the key.
 assert.equal(verifiedPartner(headers({ "x-scan-partner": "kelly" }), env), null);

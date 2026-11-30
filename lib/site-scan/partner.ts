@@ -39,10 +39,27 @@ function sameSecret(provided: string, expected: string): boolean {
   return mismatch === 0;
 }
 
-/** An IPv4 or IPv6 address as an edge writes it; anything else is no address at all. */
+function isIPv4(v: string): boolean {
+  const parts = v.split(".");
+  return parts.length === 4 && parts.every((p) => /^\d{1,3}$/.test(p) && Number(p) <= 255);
+}
+
+/** The URL parser is the runtime's own IPv6 grammar (no node:net needed on the Worker). */
+function isIPv6(v: string): boolean {
+  if (!v.includes(":") || !/^[0-9A-Fa-f:.]+$/.test(v)) return false;
+  try {
+    new URL(`http://[${v}]/`);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/** A real IPv4 or IPv6 address as an edge writes it (never the unspecified "::"); anything else is no address at all. */
 function addressOrUnknown(value: string | null): string {
   const v = (value ?? "").trim();
-  return v.length > 0 && v.length <= 45 && /^[0-9A-Fa-f:.]+$/.test(v) && /[0-9]/.test(v) ? v : "unknown";
+  if (!v || v.length > 45 || v === "::") return "unknown";
+  return isIPv4(v) || isIPv6(v) ? v : "unknown";
 }
 
 /** The partner a request comes from, verified by its key; null for every other request. */
