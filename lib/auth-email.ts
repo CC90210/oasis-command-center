@@ -30,6 +30,44 @@ export type AuthEmailResult =
   | { ok: true }
   | { ok: false; error: string; code: "not_configured" | "unsafe_sender" | "send_failed" };
 
+/**
+ * Cloudflare Email Sending: the Worker's own transactional sender (oasisai.work
+ * onboarded 2026-12-01). No mailbox and no app password: the domain was
+ * verified once, and the Worker sends as support@oasisai.work, DKIM-signed for
+ * oasisai.work. wrangler.jsonc binds it as EMAIL with allowed_sender_addresses
+ * ["support@oasisai.work"], so nothing else can leave through it.
+ */
+export const AUTH_EMAIL_BINDING = "EMAIL";
+
+/** The part of the Worker's send_email binding this module uses. */
+export type AuthEmailBinding = {
+  send(message: {
+    from: { email: string; name: string };
+    to: string;
+    replyTo: string;
+    subject: string;
+    text: string;
+  }): Promise<{ messageId?: string } | undefined>;
+};
+
+const DEFAULT_AUTH_FROM_NAME = "OASIS AI Account Security";
+
+function authFromName(env: AuthEmailEnvironment): string {
+  return (env.AUTH_FROM_NAME || "").trim() || DEFAULT_AUTH_FROM_NAME;
+}
+
+/** Any AUTH_* SMTP setting at all means the operator chose a sender: it wins over every default. */
+function hasDedicatedAuthConfiguration(env: AuthEmailEnvironment): boolean {
+  return [
+    env.AUTH_SMTP_HOST,
+    env.AUTH_SMTP_PORT,
+    env.AUTH_SMTP_USER,
+    env.AUTH_SMTP_PASSWORD,
+    env.AUTH_FROM_EMAIL,
+    env.AUTH_SMTP_SECURE,
+  ].some((value) => !!value?.trim());
+}
+
 const PERSONAL_EMAIL_DOMAINS = new Set([
   "gmail.com",
   "googlemail.com",
@@ -65,15 +103,8 @@ export function resolveAuthEmailConfig(
   let user = (env.AUTH_SMTP_USER || "").trim();
   let password = env.AUTH_SMTP_PASSWORD || "";
   let fromEmail = (env.AUTH_FROM_EMAIL || "").trim().toLowerCase();
-  const fromName = (env.AUTH_FROM_NAME || "").trim() || "OASIS AI Account Security";
-  const hasDedicatedConfiguration = [
-    env.AUTH_SMTP_HOST,
-    env.AUTH_SMTP_PORT,
-    env.AUTH_SMTP_USER,
-    env.AUTH_SMTP_PASSWORD,
-    env.AUTH_FROM_EMAIL,
-    env.AUTH_SMTP_SECURE,
-  ].some((value) => !!value?.trim());
+  const fromName = authFromName(env);
+  const hasDedicatedConfiguration = hasDedicatedAuthConfiguration(env);
   let usingWorkspaceFallback = false;
   let source: AuthEmailConfig["source"] = "dedicated";
 
@@ -175,15 +206,90 @@ function acceptedAddress(value: string | { address?: string }): string {
   return (typeof value === "string" ? value : value.address || "").trim().toLowerCase();
 }
 
+/** The Worker's EMAIL binding; null outside the Worker (local dev, tests) or where it is not bound. */
+async function workerEmailBinding(): Promise<AuthEmailBinding | null> {
+  try {
+    const mod = await import("@opennextjs/cloudflare");
+    const env = mod.getCloudflareContext().env as unknown as Record<string, unknown>;
+    const candidate = env[AUTH_EMAIL_BINDING] as Partial<AuthEmailBinding> | null | undefined;
+    return candidate && typeof candidate.send === "function" ? (candidate as AuthEmailBinding) : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * One send through the binding. True only with a message id: a send that comes
+ * back without one is not reported as sent, as with an SMTP receipt that does
+ * not list the recipient.
+ */
+async function sendThroughBinding(
+  binding: AuthEmailBinding,
+  message: { to: string; subject: string; text: string; fromName: string },
+): Promise<boolean> {
+  try {
+    const receipt = await binding.send({
+      from: { email: OASIS_SUPPORT_EMAIL, name: message.fromName },
+      to: message.to,
+      // As on every OASIS account mail: an answer is a request for help.
+      replyTo: OASIS_SUPPORT_EMAIL,
+      subject: message.subject,
+      text: message.text,
+    });
+    if (typeof receipt?.messageId === "string" && receipt.messageId.trim()) return true;
+    console.error("[auth-email] cloudflare send_failed: no message id");
+    return false;
+  } catch (error) {
+    // Cloudflare's errors carry a code (E_SENDER_NOT_VERIFIED, E_RECIPIENT_SUPPRESSED, ...).
+    // Their message can name the recipient, so only the code is logged.
+    const code = (error as { code?: unknown } | null)?.code;
+    console.error(`[auth-email] cloudflare send_failed: ${typeof code === "string" ? code : "error"}`);
+    return false;
+  }
+}
+
 /**
  * Sends a password-reset/account-security message from the dedicated system
  * identity. The optional dependency injection is for offline tests only.
+ *
+ * WHICH SENDER (2026-12-01):
+ *   1. a dedicated AUTH_* SMTP sender, when one is configured: an explicit
+ *      operator choice always wins;
+ *   2. Cloudflare Email Sending through the Worker's EMAIL binding, as
+ *      support@oasisai.work (no mailbox credential needed);
+ *   3. the support mailbox, then the GMAIL_USER compatibility path, over SMTP
+ *      (resolveAuthEmailConfig). When Cloudflare refuses a message and one of
+ *      these is configured, it carries the message instead.
  */
 export async function sendAuthEmail(
   input: { to: string; subject: string; text: string },
-  deps: { env?: AuthEmailEnvironment; transport?: AuthEmailTransport } = {},
+  deps: {
+    env?: AuthEmailEnvironment;
+    transport?: AuthEmailTransport;
+    /** Tests inject the binding (or null for "not bound"); the Worker's is looked up otherwise. */
+    emailBinding?: AuthEmailBinding | null;
+  } = {},
 ): Promise<AuthEmailResult> {
   const env = deps.env ?? process.env;
+
+  if (!hasDedicatedAuthConfiguration(env)) {
+    const binding = "emailBinding" in deps ? (deps.emailBinding ?? null) : await workerEmailBinding();
+    if (binding) {
+      const recipient = input.to.trim().toLowerCase();
+      const fromName = authFromName(env);
+      if (!emailDomain(recipient) || hasHeaderBreak(input.subject) || hasHeaderBreak(fromName)) {
+        return { ok: false, code: "send_failed", error: "Invalid auth-email envelope." };
+      }
+      if (await sendThroughBinding(binding, { to: recipient, subject: input.subject, text: input.text, fromName })) {
+        return { ok: true };
+      }
+      // Cloudflare refused it. A Google mailbox on the Worker, when there is one, still carries it.
+      if (!resolveAuthEmailConfig(env).ok) {
+        return { ok: false, code: "send_failed", error: "Account-security email could not be sent." };
+      }
+    }
+  }
+
   const resolved = resolveAuthEmailConfig(env);
   if (!resolved.ok) {
     console.error(`[auth-email] ${resolved.code}: ${resolved.error}`);

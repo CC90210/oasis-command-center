@@ -175,9 +175,101 @@ async function main() {
     );
     assert.equal(legacyOnly.ok, false);
     assert.equal(transportCalled, false, "unsafe fallback is blocked before any network call");
+
+    // Cloudflare Email Sending: the Worker's EMAIL binding carries account mail when no
+    // AUTH_* sender is configured, as support@oasisai.work, with no SMTP call at all.
+    const bindingSends: Array<Record<string, unknown>> = [];
+    const binding = {
+      async send(message: Record<string, unknown>) {
+        bindingSends.push(message);
+        return { messageId: "<fixture@oasisai.work>" };
+      },
+    };
+    const smtpEnvelopes: Array<Record<string, unknown>> = [];
+    const recordingTransport = {
+      async sendMail(input: Record<string, unknown>) {
+        smtpEnvelopes.push(input);
+        return { accepted: ["owner@oasisai.work"], rejected: [] };
+      },
+    };
+    const viaBinding = await sendAuthEmail(
+      { to: " Owner@OASISAI.work ", subject: "Reset your OASIS AI password", text: "offline fixture" },
+      { env: {}, transport: recordingTransport, emailBinding: binding },
+    );
+    assert.deepEqual(viaBinding, { ok: true }, "no Gmail credential on the Worker: the binding still sends");
+    assert.equal(smtpEnvelopes.length, 0, "the binding path makes no SMTP call");
+    assert.deepEqual(bindingSends[0], {
+      from: { email: "support@oasisai.work", name: "OASIS AI Account Security" },
+      to: "owner@oasisai.work",
+      replyTo: "support@oasisai.work",
+      subject: "Reset your OASIS AI password",
+      text: "offline fixture",
+    });
+
+    const dedicatedOverBinding = await sendAuthEmail(
+      { to: "owner@oasisai.work", subject: "Reset", text: "fixture" },
+      { env: validEnv, transport: recordingTransport, emailBinding: binding },
+    );
+    assert.deepEqual(dedicatedOverBinding, { ok: true });
+    assert.equal(bindingSends.length, 1, "a dedicated AUTH_* sender still wins over the binding");
+    assert.deepEqual(smtpEnvelopes[0]?.from, { name: "OASIS AI Account Security", address: "security@oasisai.work" });
+
+    const refusingBinding = {
+      async send(): Promise<{ messageId?: string }> {
+        throw Object.assign(new Error("recipient owner@oasisai.work is suppressed"), { code: "E_RECIPIENT_SUPPRESSED" });
+      },
+    };
+    const refusedNoFallback = await sendAuthEmail(
+      { to: "owner@oasisai.work", subject: "Reset", text: "fixture" },
+      { env: {}, transport: recordingTransport, emailBinding: refusingBinding },
+    );
+    assert.deepEqual(
+      refusedNoFallback,
+      { ok: false, code: "send_failed", error: "Account-security email could not be sent." },
+      "a refused binding send with no SMTP sender is reported as failed, never as sent",
+    );
+    assert.equal(smtpEnvelopes.length, 1);
+
+    const refusedThenWorkspace = await sendAuthEmail(
+      { to: "owner@oasisai.work", subject: "Reset", text: "fixture" },
+      {
+        env: { GMAIL_USER: "conaugh@oasisai.work", GMAIL_APP_PASSWORD: "offline test credential" },
+        transport: recordingTransport,
+        emailBinding: refusingBinding,
+      },
+    );
+    assert.deepEqual(refusedThenWorkspace, { ok: true }, "a configured Google mailbox carries what Cloudflare refused");
+    assert.deepEqual(smtpEnvelopes[1]?.from, { name: "OASIS AI Account Security", address: "conaugh@oasisai.work" });
+
+    const noMessageId = await sendAuthEmail(
+      { to: "owner@oasisai.work", subject: "Reset", text: "fixture" },
+      { env: {}, emailBinding: { async send() { return {}; } } },
+    );
+    assert.equal(noMessageId.ok, false, "a binding receipt without a message id is not reported as sent");
+
+    const injected = await sendAuthEmail(
+      { to: "owner@oasisai.work", subject: "Reset\r\nBcc: attacker@test", text: "fixture" },
+      { env: {}, emailBinding: binding },
+    );
+    assert.equal(injected.ok, false);
+    assert.equal(bindingSends.length, 1, "a header break in the subject never reaches the binding");
+
+    const notBound = await sendAuthEmail(
+      { to: "owner@oasisai.work", subject: "Reset", text: "fixture" },
+      { env: { GMAIL_USER: "conaugh@oasisai.work", GMAIL_APP_PASSWORD: "offline test credential" }, transport: recordingTransport, emailBinding: null },
+    );
+    assert.deepEqual(notBound, { ok: true }, "outside the Worker the SMTP chain is unchanged");
+    assert.equal(smtpEnvelopes.length, 3);
   } finally {
     console.error = originalError;
   }
+
+  const wrangler = readFileSync(resolve(process.cwd(), "wrangler.jsonc"), "utf8");
+  assert.match(
+    wrangler,
+    /"send_email":\s*\[\s*\{\s*"name":\s*"EMAIL",\s*"allowed_sender_addresses":\s*\["support@oasisai\.work"\]\s*\}\s*\]/,
+    "the EMAIL binding exists and accepts support@oasisai.work as its only sender",
+  );
 
   const route = readFileSync(
     resolve(process.cwd(), "app/api/auth/turso-reset-request/route.ts"),
