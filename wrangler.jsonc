@@ -21,6 +21,9 @@
     { "binding": "WORKER_SELF_REFERENCE", "service": "oasis-command-center" },
     { "binding": "SEO_MEASURE", "service": "oasis-seo-measure" }
   ],
+  "send_email": [
+    { "name": "EMAIL", "allowed_sender_addresses": ["support@oasisai.work"] }
+  ],
   "queues": {
     "producers": [
       { "binding": "TELEGRAM_AGENT_JOBS", "queue": "oasis-telegram-agent-jobs" },
