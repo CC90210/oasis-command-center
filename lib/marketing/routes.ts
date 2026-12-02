@@ -152,9 +152,19 @@ export function marketingCanonicalPath(pathname: string): string | null {
  * absolute because the pipeline's quick email to a lead carries it too.
  */
 export const OWN_BOOKING_URL = `${SITE_ORIGIN}/book`;
-export const BOOKING_URL = resolveBookingUrl() || OWN_BOOKING_URL;
+
+/** The booking link for an environment: a usable configured one, else OASIS's own calendar. Pure, for tests. */
+export function bookingUrlFor(env: Record<string, string | undefined> = process.env): string {
+  return resolveBookingUrl(env) || OWN_BOOKING_URL;
+}
+
 /** Our own page opens in the same tab; an outside calendar opens in a new one. */
-export const BOOKING_URL_IS_EXTERNAL = !BOOKING_URL.startsWith(`${SITE_ORIGIN}/`);
+export function isExternalBookingUrl(url: string): boolean {
+  return !url.startsWith(`${SITE_ORIGIN}/`);
+}
+
+export const BOOKING_URL = bookingUrlFor();
+export const BOOKING_URL_IS_EXTERNAL = isExternalBookingUrl(BOOKING_URL);
 
 /**
  * The address a prospect or a client should write to: support@oasisai.work.
