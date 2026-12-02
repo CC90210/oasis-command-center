@@ -33,7 +33,7 @@ import { SITE_ORIGIN } from "@/lib/marketing/routes";
 import { safeGreetingName } from "@/lib/delivery/rules";
 import { pipelineLeadUrl } from "@/lib/forms/lead-link";
 import { recordAlertFailure } from "@/lib/forms/alert-failure";
-import { escapeTelegramHtml } from "@/lib/notify/telegram-format";
+import { clipAndEscape, escapeTelegramHtml } from "@/lib/notify/telegram-format";
 import { pushWorkspaceAlert, type AlertDesk, type AlertPush } from "@/lib/notify/alert-route";
 import { isMailCanaryAddress } from "@/lib/email/mail-canary";
 import {
@@ -96,7 +96,8 @@ export function scanLeadAlert(input: {
   emailOutcome: string;
 }): string {
   const e = escapeTelegramHtml;
-  const who = [input.name, input.company].filter(Boolean).map((v) => e(String(v).slice(0, 200))).join(" · ") || "Someone";
+  // clipAndEscape cuts whole characters, then escapes (tests/telegram-safe-cut.test.ts).
+  const who = [input.name, input.company].filter(Boolean).map((v) => clipAndEscape(String(v), 200)).join(" · ") || "Someone";
   return [
     "🟢 New lead from the free website scan",
     "",
