@@ -4,7 +4,7 @@ import { ArrowRight } from "lucide-react";
 import { CtaLink, CTA_INLINE } from "@/components/marketing/Cta";
 import { Reveal } from "@/components/marketing/Reveal";
 import { Section, SectionHead, Eyebrow } from "@/components/marketing/Section";
-import { BOOKING_URL } from "@/lib/marketing/routes";
+import { BOOKING_URL, BOOKING_URL_IS_EXTERNAL } from "@/lib/marketing/routes";
 
 /**
  * /work — what we build, and what it costs to start.
@@ -222,7 +222,7 @@ export default function WorkPage() {
                   instead" led to "Appointment not found". /contact stays as
                   the always-working route. */}
               {BOOKING_URL ? (
-                <CtaLink href={BOOKING_URL} variant="secondary" external arrow={false}>
+                <CtaLink href={BOOKING_URL} variant="secondary" external={BOOKING_URL_IS_EXTERNAL} arrow={false}>
                   Book a call instead
                 </CtaLink>
               ) : null}
