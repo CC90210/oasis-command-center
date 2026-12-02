@@ -7,7 +7,9 @@
  *      address rather than the shared team mailbox;
  *   2. SUPPORT_GMAIL_USER + SUPPORT_GMAIL_APP_PASSWORD — support@oasisai.work,
  *      the mailbox OASIS's client-facing system mail leaves from
- *      (lib/email/support-mailbox.ts);
+ *      (lib/email/support-mailbox.ts). When support@ is an alias of conaugh@ the
+ *      pair is conaugh@'s: it logs in as conaugh@ and the From is support@ only
+ *      once Send mail as is verified (else conaugh@, Reply-To still support@);
  *   3. OASIS_MAIL_FROM + OASIS_MAIL_APP_PASSWORD — the existing OASIS shared
  *      mailbox (lib/integrations/oasis-shared-gmail-send.ts reads the same);
  *   4. the founders' tenant 'oasis_gmail' integration row {from_address,
@@ -32,7 +34,7 @@ import "server-only";
 import { getTenantIntegrationBundle } from "@/lib/tenant-integration-store";
 import { mailboxBrandConflict } from "@/lib/email/brand-for-tenant";
 import { OASIS_SUPPORT_EMAIL } from "@/lib/legal/constants";
-import { logSupportSenderFallback, resolveSupportMailbox } from "@/lib/email/support-mailbox";
+import { logSupportAliasFrom, logSupportSenderFallback, resolveSupportMailbox } from "@/lib/email/support-mailbox";
 import { formatCents } from "./money";
 import { oneTimePayVerb } from "./invoice";
 
@@ -43,7 +45,17 @@ export class InvoiceMailerNotConfigured extends Error {
   }
 }
 
-export type InvoiceMailbox = { from: string; password: string; name: string; source: "invoice_env" | "support_env" | "oasis_env" | "tenant_row" };
+export type InvoiceMailbox = {
+  from: string;
+  password: string;
+  name: string;
+  source: "invoice_env" | "support_env" | "oasis_env" | "tenant_row";
+  /**
+   * Who authenticates, when that is not `from`: the alias owner's login while support@
+   * is an alias (lib/email/support-mailbox.ts). Absent = the mailbox logs in as itself.
+   */
+  login?: string;
+};
 
 export async function resolveInvoiceMailbox(tenantId: string | null): Promise<InvoiceMailbox> {
   const envPair = (fromVar: string, passVar: string, nameVar: string, source: InvoiceMailbox["source"]): InvoiceMailbox | null => {
@@ -56,7 +68,15 @@ export async function resolveInvoiceMailbox(tenantId: string | null): Promise<In
     envPair("INVOICE_FROM_EMAIL", "INVOICE_FROM_APP_PASSWORD", "INVOICE_FROM_NAME", "invoice_env") ??
     // The seller's name on the From line, not "OASIS AI Support": an invoice is
     // from the company.
-    (support.ok ? { from: support.address, password: support.password, name: "OASIS AI Solutions", source: "support_env" } : null) ??
+    (support.ok
+      ? {
+          from: support.address,
+          password: support.password,
+          name: "OASIS AI Solutions",
+          source: "support_env" as const,
+          login: support.loginUser,
+        }
+      : null) ??
     envPair("OASIS_MAIL_FROM", "OASIS_MAIL_APP_PASSWORD", "OASIS_FROM_NAME", "oasis_env");
   if (!found && tenantId) {
     const b = await getTenantIntegrationBundle(tenantId, "oasis_gmail").catch(() => ({}) as Record<string, string>);
@@ -71,7 +91,7 @@ export async function resolveInvoiceMailbox(tenantId: string | null): Promise<In
         "OASIS_MAIL_FROM + OASIS_MAIL_APP_PASSWORD. The invoice was NOT emailed.",
     );
   }
-  const conflict = mailboxBrandConflict("oasis", found.from);
+  const conflict = mailboxBrandConflict("oasis", found.from) ?? mailboxBrandConflict("oasis", found.login);
   if (conflict) throw new InvoiceMailerNotConfigured(`Refusing to send an OASIS invoice: ${conflict}`);
   return found;
 }
@@ -251,6 +271,9 @@ export async function sendInvoiceEmail(args: {
   if (mailbox.source === "oasis_env" || mailbox.source === "tenant_row") {
     const support = resolveSupportMailbox();
     if (!support.ok) logSupportSenderFallback("invoice", support, mailbox.from);
+  } else if (mailbox.source === "support_env") {
+    const support = resolveSupportMailbox();
+    if (support.ok) logSupportAliasFrom("invoice", support);
   }
   const { createSmtpTransport } = await import("@/lib/email/worker-smtp");
   const transport = await createSmtpTransport({
@@ -258,7 +281,7 @@ export async function sendInvoiceEmail(args: {
     port: 587,
     secure: false,
     requireTLS: true,
-    auth: { user: mailbox.from, pass: mailbox.password },
+    auth: { user: mailbox.login ?? mailbox.from, pass: mailbox.password },
     connectionTimeout: 10_000,
     greetingTimeout: 10_000,
     socketTimeout: 20_000,

@@ -54,6 +54,7 @@ import {
   OASIS_SUPPORT_FROM_NAME,
   OASIS_SUPPRESSION_BRAND,
   OASIS_SUPPRESSION_TENANT_ID,
+  logSupportAliasFrom,
   logSupportSenderFallback,
   resolveSupportMailbox,
   type OasisMailPurpose,
@@ -454,6 +455,12 @@ async function sendAfterOptOutGate(args: OasisSharedSendArgs): Promise<OasisShar
           () => ({}) as Record<string, string>,
         );
   let fromAddress = (bundle.from_address || "").trim();
+  // WHO AUTHENTICATES is not always who the message is FROM: when support@ is an
+  // alias of conaugh@ the login is conaugh@ and the From is support@ only once
+  // Send mail as is verified (lib/email/support-mailbox.ts). Every other path
+  // logs in as the address it sends from.
+  let authUser = support?.ok ? support.loginUser : "";
+  if (support?.ok) logSupportAliasFrom((args.idempotencyKey || "").split(":")[0] || "oasis-mail", support);
   // Strip ALL whitespace, not just the ends. Google displays an app password as
   // four spaced groups, and a value pasted that way is 19 characters for a
   // 16-character secret — which authenticates against IMAP in some clients and
@@ -474,6 +481,7 @@ async function sendAfterOptOutGate(args: OasisSharedSendArgs): Promise<OasisShar
     const gwsPassword = (process.env.GMAIL_APP_PASSWORD || "").replace(/\s+/g, "");
     if (gwsFrom && gwsPassword) {
       fromAddress = gwsFrom;
+      authUser = gwsFrom;
       appPassword = gwsPassword;
     }
   }
@@ -508,7 +516,7 @@ async function sendAfterOptOutGate(args: OasisSharedSendArgs): Promise<OasisShar
   // OASIS-branded mail authenticated as the client's mailbox, landing in a Sent
   // folder they read. That is the 2026-09-09 incident exactly, and the Python
   // chokepoint got a guard for it while this path went without one.
-  const mismatch = mailboxBrandConflict("oasis", fromAddress);
+  const mismatch = mailboxBrandConflict("oasis", fromAddress) ?? (authUser ? mailboxBrandConflict("oasis", authUser) : null);
   if (mismatch) {
     return {
       ok: false,
@@ -526,7 +534,7 @@ async function sendAfterOptOutGate(args: OasisSharedSendArgs): Promise<OasisShar
       host: "smtp.gmail.com",
       port: 587,
       secure: false,
-      auth: { user: fromAddress, pass: appPassword },
+      auth: { user: authUser || fromAddress, pass: appPassword },
       // EXPLICIT TIMEOUTS, well inside the route's 60s maxDuration.
       //
       // Nodemailer defaults to a 120s connection timeout and a 600s socket

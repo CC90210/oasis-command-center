@@ -63,8 +63,24 @@ on.
 
 | Variable | Notes |
 |---|---|
-| `SUPPORT_GMAIL_USER` | Must be exactly `support@oasisai.work`; any other mailbox is refused and logged as an error (`lib/email/support-mailbox.ts`) |
+| `SUPPORT_GMAIL_USER` | `support@oasisai.work` while it is a mailbox of its own; `conaugh@oasisai.work` once support@ is an alias of it (see below). Any other mailbox is refused and logged as an error (`lib/email/support-mailbox.ts`) |
 | `SUPPORT_GMAIL_APP_PASSWORD` | Google app password for that account (spaces are stripped). SMTP only: no OAuth client or redirect URI is involved |
+| `SUPPORT_GMAIL_SEND_AS_VERIFIED` | Optional, alias setup only. `1` (or `true`, `yes`, `on`) once conaugh@'s Gmail lists support@ as a verified "Send mail as" address; anything else, or unset, means support mail leaves From conaugh@ |
+
+**When `support@oasisai.work` is an alias of `conaugh@oasisai.work`** (the Workspace seat is dropped; steps in the
+Business-Empire-Agent repo's `docs/email/SUPPORT_ALIAS_MIGRATION.md`), nothing can log in as support@. The same two
+secrets then hold conaugh@'s login and password (`SUPPORT_GMAIL_USER=conaugh@oasisai.work`). The mail that needs Gmail
+(support replies and alerts, Clients-hub and approved emails, invoices with their PDF, the account-security fallback)
+authenticates as conaugh@ and leaves:
+
+- From `support@oasisai.work` when `SUPPORT_GMAIL_SEND_AS_VERIFIED` is on. Gmail keeps a From it recognises and silently
+  rewrites any other to the login, so this is set only after Send mail as works (Gmail, Settings, Accounts, Send mail as,
+  "Treat as an alias").
+- From `conaugh@oasisai.work` otherwise, with one `[support-mail] ... is an alias` log line per send.
+
+Reply-To is `support@oasisai.work` either way. Machine-written mail through the Cloudflare `EMAIL` binding needs no
+mailbox and is unchanged. Deploy this code before changing the secrets: an older Worker refuses conaugh@ here and
+falls back to the shared mailbox with an error line.
 
 `NEXT_PUBLIC_SUPABASE_URL` and `NEXT_PUBLIC_SUPABASE_ANON_KEY` are auto-derived
 from the `BRAVO_*` variants in [next.config.js](next.config.js); set them

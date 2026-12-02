@@ -1,6 +1,6 @@
 import "server-only";
 import { OASIS_SUPPORT_EMAIL } from "@/lib/legal/constants";
-import { logSupportSenderFallback, resolveSupportMailbox } from "@/lib/email/support-mailbox";
+import { logSupportAliasFrom, logSupportSenderFallback, resolveSupportMailbox } from "@/lib/email/support-mailbox";
 import {
   CLOUDFLARE_EMAIL_BINDING,
   cloudflareEmailBinding,
@@ -164,7 +164,9 @@ export function resolveAuthEmailConfig(
     source = "support";
     host = "smtp.gmail.com";
     portText = "465";
-    user = support.address;
+    // Who authenticates and who the message is from differ when support@ is an
+    // alias of conaugh@ (lib/email/support-mailbox.ts): same transport, two fields.
+    user = support.loginUser;
     password = support.password;
     fromEmail = support.address;
   }
@@ -318,6 +320,9 @@ export async function sendAuthEmail(
   if (resolved.config.source === "workspace_fallback") {
     const support = resolveSupportMailbox(env);
     if (!support.ok) logSupportSenderFallback("auth-email", support, resolved.config.fromEmail);
+  } else if (resolved.config.source === "support") {
+    const support = resolveSupportMailbox(env);
+    if (support.ok) logSupportAliasFrom("auth-email", support);
   }
   const recipient = input.to.trim().toLowerCase();
   if (!emailDomain(recipient) || hasHeaderBreak(input.subject)) {

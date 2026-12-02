@@ -29,11 +29,24 @@
  * Worker secret manifest pushes them one to one. A Google app password over
  * SMTP, like every other mailbox here: no OAuth client, no redirect URI.
  *
- * THE USER MUST BE THE PUBLISHED ADDRESS. A support credential for any other
- * mailbox is refused and logged as an error: mail that says "write to support@"
- * while leaving from somewhere else is the drift this module exists to rule
- * out. The brand guard (mailboxBrandConflict) still runs on every send after
- * this.
+ * THE USER MUST BE THE PUBLISHED ADDRESS, OR ITS OWNER (2026-12-02). A support
+ * credential for any other mailbox is refused and logged as an error: mail that
+ * says "write to support@" while leaving from somewhere else is the drift this
+ * module exists to rule out. The brand guard (mailboxBrandConflict) still runs
+ * on every send after this.
+ *
+ * WHEN SUPPORT@ BECOMES AN ALIAS OF CONAUGH@ (docs/email/SUPPORT_ALIAS_MIGRATION.md
+ * in the BEA repo) it has no mailbox and no app password: nothing can log in AS
+ * support@. The same two secrets then hold conaugh@'s login. The LOGIN is
+ * conaugh@; what the message says it is FROM is a separate question:
+ *   - support@, only when conaugh@'s Gmail has support@ as a verified "Send mail
+ *     as" address (Gmail keeps a From it recognises and silently rewrites any
+ *     other to the login) and SUPPORT_GMAIL_SEND_AS_VERIFIED says so;
+ *   - conaugh@ otherwise, openly, with Reply-To support@ as on all support mail,
+ *     and one log line saying so. Never a From that Gmail would rewrite behind
+ *     our back: the From we log is the From that leaves.
+ * `address` is the From; `loginUser` is who authenticates. They are equal for
+ * support@'s own mailbox, which is how every caller behaved before.
  *
  * THE OPT-OUT IS A LINK, NEVER A REPLY. Support mail's List-Unsubscribe header
  * is the RFC 8058 one-click URL (/api/unsubscribe) and its footer links the
@@ -47,10 +60,21 @@
 import { DELIVERY_TENANT_ID } from "@/lib/delivery/rules";
 import { OASIS_SUPPORT_EMAIL } from "@/lib/legal/constants";
 
-/** Worker secret holding the support mailbox's login. Must equal OASIS_SUPPORT_EMAIL. */
+/** Worker secret holding the support mailbox's login: OASIS_SUPPORT_EMAIL, or SUPPORT_ALIAS_OWNER once support@ is its alias. */
 export const SUPPORT_MAILBOX_USER_ENV = "SUPPORT_GMAIL_USER";
 /** Worker secret holding that mailbox's Google app password. */
 export const SUPPORT_MAILBOX_PASSWORD_ENV = "SUPPORT_GMAIL_APP_PASSWORD";
+/**
+ * The account that owns support@ once it is an alias: CC's own mailbox
+ * (lib/email/cloudflare-mail.ts OASIS_FOUNDER_MAILBOX; tests pin the two equal).
+ */
+export const SUPPORT_ALIAS_OWNER = "conaugh@oasisai.work";
+/**
+ * Set to a true value ONLY after conaugh@'s Gmail lists support@ as a verified
+ * "Send mail as" address (Settings, Accounts). Until then support mail leaves
+ * From conaugh@ (SupportMailboxResolution.address).
+ */
+export const SUPPORT_SEND_AS_ENV = "SUPPORT_GMAIL_SEND_AS_VERIFIED";
 
 /** The display name on mail that leaves from the support mailbox. */
 export const OASIS_SUPPORT_FROM_NAME = "OASIS AI Support";
@@ -134,10 +158,26 @@ export function isAddressOfMailbox(address: unknown, mailbox: string): boolean {
 type Env = Record<string, string | undefined>;
 
 export type SupportMailboxResolution =
-  | { ok: true; address: string; password: string }
+  | {
+      ok: true;
+      /** The From address the message leaves with. */
+      address: string;
+      /** The account that authenticates over SMTP. Equal to `address` for support@'s own mailbox. */
+      loginUser: string;
+      password: string;
+      /** support@ is an alias of the login account (no mailbox of its own). */
+      asAlias: boolean;
+    }
   | { ok: false; reason: "not_configured" | "wrong_mailbox"; detail: string };
 
-/** The support mailbox's credential, when the Worker holds a usable one for support@. */
+function isTrue(value: string | undefined): boolean {
+  return ["1", "true", "yes", "on"].includes((value || "").trim().toLowerCase());
+}
+
+/**
+ * The support mailbox's credential, when the Worker holds a usable one: support@'s
+ * own, or (alias setup) its owner's with the From rule in this file's header.
+ */
 export function resolveSupportMailbox(env: Env = process.env): SupportMailboxResolution {
   const user = (env[SUPPORT_MAILBOX_USER_ENV] || "").trim().toLowerCase();
   // Google shows an app password as four spaced groups, and a value pasted that
@@ -149,12 +189,39 @@ export function resolveSupportMailbox(env: Env = process.env): SupportMailboxRes
       .join(" and ");
     return { ok: false, reason: "not_configured", detail: `${missing} not set` };
   }
-  if (user !== OASIS_SUPPORT_EMAIL) {
-    // The configured value is not echoed: the name of the secret is enough to
-    // find it, and a log line is no place for credentials-adjacent values.
-    return { ok: false, reason: "wrong_mailbox", detail: `${SUPPORT_MAILBOX_USER_ENV} is not ${OASIS_SUPPORT_EMAIL}` };
+  if (user === OASIS_SUPPORT_EMAIL) {
+    return { ok: true, address: OASIS_SUPPORT_EMAIL, loginUser: OASIS_SUPPORT_EMAIL, password, asAlias: false };
   }
-  return { ok: true, address: OASIS_SUPPORT_EMAIL, password };
+  if (user === SUPPORT_ALIAS_OWNER) {
+    const sendAs = isTrue(env[SUPPORT_SEND_AS_ENV]);
+    return {
+      ok: true,
+      address: sendAs ? OASIS_SUPPORT_EMAIL : SUPPORT_ALIAS_OWNER,
+      loginUser: SUPPORT_ALIAS_OWNER,
+      password,
+      asAlias: true,
+    };
+  }
+  // The configured value is not echoed: the name of the secret is enough to
+  // find it, and a log line is no place for credentials-adjacent values.
+  return {
+    ok: false,
+    reason: "wrong_mailbox",
+    detail: `${SUPPORT_MAILBOX_USER_ENV} is not ${OASIS_SUPPORT_EMAIL} (or its owner ${SUPPORT_ALIAS_OWNER})`,
+  };
+}
+
+/**
+ * The one log line a sender writes when support mail leaves From the alias
+ * owner instead of support@ (support@ is an alias and Send mail as is not
+ * confirmed). Quiet when the From is support@. Replies still go to support@.
+ */
+export function logSupportAliasFrom(surface: string, resolution: Extract<SupportMailboxResolution, { ok: true }>): void {
+  if (!resolution.asAlias || resolution.address === OASIS_SUPPORT_EMAIL) return;
+  console.warn(
+    `[support-mail] ${surface}: ${OASIS_SUPPORT_EMAIL} is an alias, so this leaves From ${resolution.address}; ` +
+      `replies still go to ${OASIS_SUPPORT_EMAIL} (set ${SUPPORT_SEND_AS_ENV} once Send mail as is verified)`,
+  );
 }
 
 /**

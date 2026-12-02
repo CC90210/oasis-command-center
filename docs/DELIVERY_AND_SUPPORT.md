@@ -83,7 +83,8 @@ The client confirmation repeats only the ticket number, category, priority and a
 | Variable | Used for |
 |---|---|
 | `TURSO_DATABASE_URL`, `TURSO_AUTH_TOKEN` | All delivery reads and writes. |
-| `SUPPORT_GMAIL_USER`, `SUPPORT_GMAIL_APP_PASSWORD` | The support mailbox, `support@oasisai.work`: client confirmations, replies and founder emails leave from it (`lib/email/support-mailbox.ts`). Every one of them answers to `support@oasisai.work` (Reply-To) whichever mailbox sends it. |
+| `SUPPORT_GMAIL_USER`, `SUPPORT_GMAIL_APP_PASSWORD` | The support mailbox, `support@oasisai.work`: client confirmations, replies and founder emails leave from it (`lib/email/support-mailbox.ts`). Every one of them answers to `support@oasisai.work` (Reply-To) whichever mailbox sends it. Once support@ is an alias of `conaugh@oasisai.work` the pair is conaugh@'s: it logs in as conaugh@ and leaves From support@ only with `SUPPORT_GMAIL_SEND_AS_VERIFIED` on (ENV_SETUP.md). |
+| `SUPPORT_GMAIL_SEND_AS_VERIFIED` | Alias setup only: `1` once Gmail lists support@ as a verified "Send mail as" address of conaugh@. Unset means From conaugh@, Reply-To support@. |
 | `OASIS_MAIL_FROM`, `OASIS_MAIL_APP_PASSWORD` | The OASIS mailbox those emails use until the support mailbox is configured (or the `oasis_gmail` tenant credential), with one `[support-mail]` log line per email saying so. Without either, every email is recorded as FAILED on the ticket. |
 | `OASIS_TELEGRAM_BOT_TOKEN`, `OASIS_TELEGRAM_CHAT_ID` | Founder alerts (operator lane; falls back to `TELEGRAM_BOT_TOKEN` / `TELEGRAM_CHAT_ID`). |
 | `R2_ACCOUNT_ID` (or `CLOUDFLARE_ACCOUNT_ID`) and the other `R2_*` storage variables | Support attachments. Without them an attachment is refused and the ticket says so. |

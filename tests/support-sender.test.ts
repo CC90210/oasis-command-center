@@ -40,6 +40,7 @@ delete process.env.TURSO_AUTH_TOKEN;
 for (const k of [
   "SUPPORT_GMAIL_USER",
   "SUPPORT_GMAIL_APP_PASSWORD",
+  "SUPPORT_GMAIL_SEND_AS_VERIFIED",
   "OASIS_MAIL_FROM",
   "OASIS_MAIL_APP_PASSWORD",
   "OASIS_FROM_NAME",
@@ -222,7 +223,11 @@ async function main() {
     assert.equal(none.ok, false);
     if (!none.ok) assert.match(none.detail, /SUPPORT_GMAIL_USER and SUPPORT_GMAIL_APP_PASSWORD not set/);
     const ok = resolveSupportMailbox({ SUPPORT_GMAIL_USER: " Support@OasisAI.work ", SUPPORT_GMAIL_APP_PASSWORD: "abcd efgh ijkl mnop" });
-    assert.deepEqual(ok, { ok: true, address: SUPPORT, password: "abcdefghijklmnop" }, "case, spaces and app-password grouping are normalised");
+    assert.deepEqual(
+      ok,
+      { ok: true, address: SUPPORT, loginUser: SUPPORT, password: "abcdefghijklmnop", asAlias: false },
+      "case, spaces and app-password grouping are normalised; support@ logs in as itself",
+    );
     const other = resolveSupportMailbox({ SUPPORT_GMAIL_USER: SHARED, SUPPORT_GMAIL_APP_PASSWORD: "x" });
     assert.equal(other.ok, false);
     if (!other.ok) assert.equal(other.reason, "wrong_mailbox");
@@ -606,6 +611,136 @@ async function main() {
     assert.deepEqual((envelopes[2].from as { address: string }).address, SHARED, "another mailbox's support credential is refused");
     assert.equal(supportLines(wrong.error).length, 1);
   });
+
+  // ---- support@ as an ALIAS of conaugh@ (docs/email/SUPPORT_ALIAS_MIGRATION.md in the BEA repo) --------------
+  // support@ has no mailbox and no app password then: the same two secrets hold conaugh@'s login, and nothing
+  // may authenticate as support@. What the message says it is FROM depends on Send mail as being verified.
+  const OWNER = "conaugh@oasisai.work";
+  const OWNER_PASSWORD = "wxyz wxyz wxyz wxyz";
+  const setAlias = (sendAs: string | null) => {
+    setSupport(OWNER, OWNER_PASSWORD);
+    if (sendAs === null) delete process.env.SUPPORT_GMAIL_SEND_AS_VERIFIED;
+    else process.env.SUPPORT_GMAIL_SEND_AS_VERIFIED = sendAs;
+  };
+  const noAlias = () => {
+    setSupport(null);
+    delete process.env.SUPPORT_GMAIL_SEND_AS_VERIFIED;
+  };
+  const { SUPPORT_ALIAS_OWNER, SUPPORT_SEND_AS_ENV } = await import("../lib/email/support-mailbox");
+  const { OASIS_FOUNDER_MAILBOX, CLOUDFLARE_SENDER_ADDRESSES } = await import("../lib/email/cloudflare-mail");
+
+  await check("alias: the login is conaugh@, the From is support@ only once Send mail as is confirmed", () => {
+    assert.equal(SUPPORT_ALIAS_OWNER, OASIS_FOUNDER_MAILBOX, "the alias owner is the one founder mailbox the binding also knows");
+    assert.ok(CLOUDFLARE_SENDER_ADDRESSES.includes(SUPPORT_ALIAS_OWNER));
+    assert.equal(SUPPORT_SEND_AS_ENV, "SUPPORT_GMAIL_SEND_AS_VERIFIED");
+    const base = { SUPPORT_GMAIL_USER: " Conaugh@OasisAI.work ", SUPPORT_GMAIL_APP_PASSWORD: OWNER_PASSWORD };
+    assert.deepEqual(resolveSupportMailbox(base), {
+      ok: true, address: OWNER, loginUser: OWNER, password: "wxyzwxyzwxyzwxyz", asAlias: true,
+    }, "unconfirmed: a From that Gmail would rewrite is never claimed");
+    for (const on of ["1", "true", "YES", " on "]) {
+      assert.deepEqual(resolveSupportMailbox({ ...base, SUPPORT_GMAIL_SEND_AS_VERIFIED: on }), {
+        ok: true, address: SUPPORT, loginUser: OWNER, password: "wxyzwxyzwxyzwxyz", asAlias: true,
+      }, on);
+    }
+    for (const off of ["", "0", "false", "no", "maybe"]) {
+      const r = resolveSupportMailbox({ ...base, SUPPORT_GMAIL_SEND_AS_VERIFIED: off });
+      assert.equal(r.ok && r.address, OWNER, `"${off}" is not confirmation`);
+    }
+    // The flag alone changes nothing for support@'s own mailbox, and no third mailbox sneaks in.
+    const own = resolveSupportMailbox({ SUPPORT_GMAIL_USER: SUPPORT, SUPPORT_GMAIL_APP_PASSWORD: "x", SUPPORT_GMAIL_SEND_AS_VERIFIED: "1" });
+    assert.deepEqual([own.ok && own.loginUser, own.ok && own.asAlias], [SUPPORT, false]);
+    const rep = resolveSupportMailbox({ SUPPORT_GMAIL_USER: REP, SUPPORT_GMAIL_APP_PASSWORD: "x", SUPPORT_GMAIL_SEND_AS_VERIFIED: "1" });
+    assert.equal(rep.ok, false);
+    if (!rep.ok) assert.match(rep.detail, /not support@oasisai\.work \(or its owner conaugh@oasisai\.work\)/);
+  });
+
+  await check("alias, Send mail as not yet confirmed: support mail logs in as conaugh@, leaves From conaugh@, answers to support@, says so once", async () => {
+    setAlias(null);
+    oasisRow = { from_address: SHARED, app_password: "row-password" };
+    const { result, warn, error } = await logsOf(() => sendOasisSharedGmail(ack));
+    assert.equal(result.ok, true, JSON.stringify(result));
+    assert.deepEqual(last().auth, { user: OWNER, pass: "wxyzwxyzwxyzwxyz" }, "nothing logs in as support@");
+    assert.equal(last().mail.from, OWNER, "no 'OASIS AI Support' name on another address");
+    assert.equal(last().mail.replyTo, SUPPORT, "a client's answer still reaches the desk");
+    assert.deepEqual(last().mail.headers, supportHeaders(CLIENT));
+    if (result.ok) assert.equal(result.from_address, OWNER);
+    const lines = supportLines([...warn, ...error]);
+    assert.equal(lines.length, 1, lines.join("\n"));
+    assert.match(lines[0], /^\[support-mail\] support-ack: support@oasisai\.work is an alias, so this leaves From conaugh@oasisai\.work; replies still go to support@oasisai\.work \(set SUPPORT_GMAIL_SEND_AS_VERIFIED/);
+    assert.doesNotMatch(lines[0], /wxyz/, "the password never reaches a log line");
+  });
+
+  await check("alias, Send mail as confirmed: still logs in as conaugh@, now leaves From support@ with the support name, silently", async () => {
+    setAlias("1");
+    const { result, warn, error } = await logsOf(() => sendOasisSharedGmail(ack));
+    assert.equal(result.ok, true, JSON.stringify(result));
+    assert.deepEqual(last().auth, { user: OWNER, pass: "wxyzwxyzwxyzwxyz" });
+    assert.equal(last().mail.from, `"OASIS AI Support" <${SUPPORT}>`);
+    assert.equal(last().mail.replyTo, SUPPORT);
+    if (result.ok) assert.equal(result.from_address, SUPPORT);
+    assert.deepEqual(supportLines([...warn, ...error]), []);
+  });
+
+  await check("alias: sales mail still never reads the support credential", async () => {
+    setAlias("1");
+    oasisRow = { from_address: SHARED, app_password: "row-password" };
+    const { result } = await logsOf(() =>
+      sendOasisSharedGmail({ tenantId: OASIS_TENANT, to: CLIENT, subject: "Hello", body: "Hi", cc: REP }),
+    );
+    assert.equal(result.ok, true, JSON.stringify(result));
+    assert.equal(last().auth.user, SHARED);
+    assert.equal(last().auth.pass, "row-password");
+  });
+
+  await check("alias: the clients hub and the approvals mailbox name the From that actually leaves", async () => {
+    setAlias(null);
+    assert.equal(await resolveOasisSupportMailboxFrom(OASIS_TENANT), OWNER);
+    setAlias("true");
+    assert.equal(await resolveOasisSupportMailboxFrom(OASIS_TENANT), SUPPORT);
+  });
+
+  await check("alias: invoices keep their PDF path, log in as conaugh@ and answer to support@", async () => {
+    const { resolveInvoiceMailbox, sendInvoiceEmail } = await import("../lib/founders-finances/invoice-email");
+    const invoice = { tenantId: null, to: CLIENT, subject: "Invoice OASIS-2026-0002", text: "t", html: "<p>t</p>", pdf: new Uint8Array([37, 80, 68, 70]), filename: "OASIS-2026-0002.pdf" };
+    setAlias(null);
+    const mailbox = await resolveInvoiceMailbox(null);
+    assert.deepEqual([mailbox.source, mailbox.from, mailbox.login], ["support_env", OWNER, OWNER]);
+    const unconfirmed = await logsOf(() => sendInvoiceEmail(invoice));
+    assert.equal(last().auth.user, OWNER);
+    assert.equal(last().mail.from, `"OASIS AI Solutions" <${OWNER}>`);
+    assert.equal(last().mail.replyTo, SUPPORT);
+    assert.equal((last().mail.attachments as unknown[]).length, 1, "the PDF is still attached");
+    assert.equal(supportLines(unconfirmed.warn).length, 1);
+    assert.match(supportLines(unconfirmed.warn)[0], /^\[support-mail\] invoice: support@oasisai\.work is an alias/);
+
+    setAlias("1");
+    const confirmed = await logsOf(() => sendInvoiceEmail(invoice));
+    assert.equal(last().auth.user, OWNER, "the login never becomes support@");
+    assert.equal(last().mail.from, `"OASIS AI Solutions" <${SUPPORT}>`);
+    assert.deepEqual(supportLines([...confirmed.warn, ...confirmed.error]), []);
+  });
+
+  await check("alias: account-security mail's Gmail fallback logs in as conaugh@", async () => {
+    const { resolveAuthEmailConfig, sendAuthEmail } = await import("../lib/auth-email");
+    const env = { SUPPORT_GMAIL_USER: OWNER, SUPPORT_GMAIL_APP_PASSWORD: OWNER_PASSWORD };
+    const unconfirmed = resolveAuthEmailConfig(env);
+    assert.equal(unconfirmed.ok, true);
+    if (unconfirmed.ok) {
+      const c = unconfirmed.config;
+      assert.deepEqual([c.source, c.user, c.fromEmail, c.password], ["support", OWNER, OWNER, "wxyzwxyzwxyzwxyz"]);
+    }
+    const confirmed = resolveAuthEmailConfig({ ...env, SUPPORT_GMAIL_SEND_AS_VERIFIED: "1" });
+    assert.equal(confirmed.ok && [confirmed.config.user, confirmed.config.fromEmail].join(" "), `${OWNER} ${SUPPORT}`);
+
+    const envelopes: Array<Record<string, unknown>> = [];
+    const transport = { async sendMail(input: Record<string, unknown>) { envelopes.push(input); return { accepted: ["owner@client.test"], rejected: [] }; } };
+    const out = await logsOf(() => sendAuthEmail({ to: "owner@client.test", subject: "You are invited", text: "fixture" }, { env: { ...env, SUPPORT_GMAIL_SEND_AS_VERIFIED: "1" }, transport, emailBinding: null }));
+    assert.deepEqual(out.result, { ok: true });
+    assert.deepEqual(envelopes[0].from, { name: "OASIS AI Account Security", address: SUPPORT });
+    assert.equal(envelopes[0].replyTo, SUPPORT);
+  });
+
+  noAlias();
 
   if (failures > 0) {
     console.error(`support-sender: ${failures} check(s) failed`);
