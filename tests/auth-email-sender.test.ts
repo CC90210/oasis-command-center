@@ -260,6 +260,26 @@ async function main() {
     );
     assert.deepEqual(notBound, { ok: true }, "outside the Worker the SMTP chain is unchanged");
     assert.equal(smtpEnvelopes.length, 3);
+
+    // A Cloudflare result that may have gone is never sent again through Gmail,
+    // even with a Google mailbox on the Worker: a second copy is a second reset link.
+    const workspaceEnv = { GMAIL_USER: "conaugh@oasisai.work", GMAIL_APP_PASSWORD: "offline test credential" };
+    for (const [label, maybeSent] of [
+      ["no message id", { async send() { return {}; } }],
+      ["a throw with no code", { async send(): Promise<{ messageId?: string }> { throw new Error("socket closed"); } }],
+      ["a failure inside Cloudflare", { async send(): Promise<{ messageId?: string }> { throw Object.assign(new Error("try later"), { code: "E_INTERNAL_SERVER_ERROR" }); } }],
+    ] as const) {
+      const uncertain = await sendAuthEmail(
+        { to: "owner@oasisai.work", subject: "Reset", text: "fixture" },
+        { env: workspaceEnv, transport: recordingTransport, emailBinding: maybeSent },
+      );
+      assert.deepEqual(
+        uncertain,
+        { ok: false, code: "send_failed", error: "Account-security email could not be sent." },
+        `${label}: reported as failed, never as sent`,
+      );
+      assert.equal(smtpEnvelopes.length, 3, `${label}: no Gmail copy after a send that may have gone`);
+    }
   } finally {
     console.error = originalError;
   }

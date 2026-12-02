@@ -4,6 +4,7 @@ import { logSupportSenderFallback, resolveSupportMailbox } from "@/lib/email/sup
 import {
   CLOUDFLARE_EMAIL_BINDING,
   cloudflareEmailBinding,
+  provesNotSent,
   sendWithCloudflare,
   type CloudflareEmailBinding,
 } from "@/lib/email/cloudflare-mail";
@@ -299,8 +300,11 @@ export async function sendAuthEmail(
         { binding, label: "auth-email" },
       );
       if (sent.ok) return { ok: true };
-      // Cloudflare refused it. A Google mailbox on the Worker, when there is one, still carries it.
-      if (!resolveAuthEmailConfig(env).ok) {
+      // A Google mailbox on the Worker carries it only when Cloudflare's refusal
+      // proves nothing left: a send that threw with no code, came back without a
+      // message id or failed inside Cloudflare may have gone, and a second copy
+      // is a second reset link or invite.
+      if (!provesNotSent(sent.code) || !resolveAuthEmailConfig(env).ok) {
         return { ok: false, code: "send_failed", error: "Account-security email could not be sent." };
       }
     }
