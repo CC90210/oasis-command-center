@@ -103,6 +103,9 @@ const TESTS = [
   // The AI-audit confirmation leaves at submit through Cloudflare; the cron
   // drain is its retry, and both write the canonical email_sent receipt.
   "tests/ai-audit-confirmation-cloudflare.test.ts",
+  // The funnel welcome (Cloudflare first, Gmail fallback, a row for a failure),
+  // a form's opt-in auto-reply, and CC's alert when a reset email fails.
+  "tests/transactional-mail-cloudflare.test.ts",
   "tests/middleware-prefix.test.ts",
   "tests/pipeline-inline-stage.test.ts",
   "tests/onboarding-gate.test.ts",

@@ -36,6 +36,52 @@ export type AuthEmailResult =
   | { ok: true }
   | { ok: false; error: string; code: "not_configured" | "unsafe_sender" | "send_failed" };
 
+/** What alertPasswordResetFailure calls; tests replace each. */
+export type ResetAlertDeps = {
+  push?: (tenantId: string, text: string) => Promise<{ delivered: boolean; outcome: string }>;
+  slot?: (key: string, windowSeconds: number, cap: number) => Promise<{ allowed: boolean; release: () => Promise<void> }>;
+};
+
+/**
+ * Tell CC a password-reset email did not go (2026-12-01). The person who asked
+ * was shown the usual answer, which never says whether an account exists, so
+ * without this nobody learns they are waiting for an email that is not coming.
+ * Through the one alert route (lib/notify/alert-route.ts), to OASIS's operator
+ * lane. The text names the failure code only: never the address, never whether
+ * the account exists. At most one an hour, counted in the database
+ * (claimCappedSlot, which lets an alert through when it cannot count): one
+ * outage is one page, not one per click.
+ */
+export async function alertPasswordResetFailure(
+  code: Extract<AuthEmailResult, { ok: false }>["code"],
+  deps: ResetAlertDeps = {},
+): Promise<"sent" | "held" | "not_sent"> {
+  const claim =
+    deps.slot ??
+    (async (key: string, windowSeconds: number, cap: number) => (await import("@/lib/pair-rate-limit")).claimCappedSlot(key, null, windowSeconds, cap));
+  const place = await claim("auth-email:reset-failed-alert", 3600, 1);
+  if (!place.allowed) {
+    await place.release();
+    return "held";
+  }
+  const push = deps.push ?? (await import("@/lib/notify/alert-route")).pushWorkspaceAlert;
+  const { DELIVERY_TENANT_ID } = await import("@/lib/delivery/rules");
+  const text = [
+    "⚠️ A password reset email did not go out",
+    "",
+    `Someone asked to reset their OASIS password and the email could not be sent (${code}).`,
+    "They were shown the usual answer, so they are waiting for an email that is not coming.",
+    "",
+    "Check Cloudflare Email Sending (the EMAIL binding) and the Gmail fallback. More failures this hour stay in the logs.",
+  ].join("\n");
+  const r = await push(DELIVERY_TENANT_ID, text).catch((err: unknown) => ({
+    delivered: false,
+    outcome: err instanceof Error ? err.message : "alert_error",
+  }));
+  if (!r.delivered) console.error("[auth-email] reset failure alert not delivered", { outcome: r.outcome.slice(0, 200) });
+  return r.delivered ? "sent" : "not_sent";
+}
+
 /**
  * Cloudflare Email Sending: the Worker's own transactional sender (oasisai.work
  * onboarded 2026-12-01). No mailbox and no app password: the domain was
