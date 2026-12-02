@@ -8,11 +8,13 @@ import {
   DASHBOARD_EMAIL_CLAIM_LEASE_MS,
   dashboardEmailLane,
   dashboardEmailStaleSending,
+  transactionalReceiptRow,
   type DashboardEmailCasExpected,
   type DashboardEmailCasWrite,
   type DashboardEmailQueueRow,
   type DashboardEmailReceipt,
   type DashboardEmailSenderStore,
+  type DashboardEmailSentFacts,
 } from "@/lib/leads/dashboard-email-sender";
 
 const OASIS_TENANT_IDS = Object.entries(TENANT_ID_BRAND)
@@ -148,6 +150,18 @@ export class SupabaseDashboardEmailSenderStore implements DashboardEmailSenderSt
       throw new Error(`dashboard_email_receipt_read_failed: ${receipt.error.message}`);
     }
     return (receipt.data as DashboardEmailReceipt | null) ?? null;
+  }
+
+  async recordReceipt(row: DashboardEmailQueueRow, sent: DashboardEmailSentFacts): Promise<void> {
+    if (dashboardEmailLane(row) !== "ai_audit_transactional") return;
+    // One receipt per row (its delivery key under the receipt's own provider): a
+    // second write for the same row is ignored, never a second receipt.
+    const written = await this.db
+      .from("lead_interactions")
+      .upsert(transactionalReceiptRow(row, sent), { onConflict: "provider,provider_message_id", ignoreDuplicates: true });
+    if (written.error) {
+      throw new Error(`dashboard_email_receipt_write_failed: ${written.error.message}`);
+    }
   }
 
   async compareAndSet(

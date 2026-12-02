@@ -458,8 +458,15 @@ export async function ensureAiAuditSubmissionDelivery(
       emailBody: body,
       smsBody: `${firstName}, thanks for completing your OASIS AI audit. We have your answers and will follow up with the clearest next step. Reply STOP to opt out.`,
     });
-    if (queued.email.queued) {
-      emailNote = "queued through send_gateway";
+    const now = queued.email.immediate;
+    if (queued.email.queued && now?.status === "sent") {
+      emailNote = "sent at once (Cloudflare Email Sending)";
+    } else if (queued.email.queued && now?.status === "delivery_unknown") {
+      emailNote = `NOT CONFIRMED: Cloudflare ${now.reason ?? "gave no answer"}; it may have gone, so it is not sent again`;
+    } else if (queued.email.queued && now?.status === "suppressed") {
+      emailNote = "not sent: the address opted out of email";
+    } else if (queued.email.queued) {
+      emailNote = `queued for the email sender${now?.reason ? ` (not sent at once: ${now.reason})` : ""}`;
     } else if (queued.email.reason === "already_queued") {
       emailNote = "already queued earlier";
     } else if (queued.email.reason === "already_sent") {

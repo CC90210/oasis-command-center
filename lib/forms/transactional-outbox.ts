@@ -1,10 +1,32 @@
 import "server-only";
 
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { hasTickedConsent } from "@/lib/consent/ledger";
 import { normalizeConsentSubject } from "@/lib/consent/ledger-disclosure";
 import { publishAgentEvent } from "@/lib/manifest/events";
+import { resolveSignerForOperator } from "@/lib/config/agents";
+import { composeOasisMessage, oasisOptOutGate } from "@/lib/integrations/oasis-shared-gmail-send";
+import {
+  OASIS_FOUNDER_MAILBOX,
+  cloudflareEmailBinding,
+  provesNotSent,
+  sendWithCloudflare,
+  type CloudflareEmailBinding,
+} from "@/lib/email/cloudflare-mail";
+import {
+  DASHBOARD_EMAIL_CLAIM_LEASE_MS,
+  dashboardEmailContent,
+  dashboardEmailIdempotencyKey,
+  dashboardEmailLane,
+  dashboardEmailMetadata,
+  isDashboardEmailLane,
+  sentMetadata,
+  terminalMetadata,
+  withoutLiveLease,
+  type DashboardEmailQueueRow,
+} from "@/lib/leads/dashboard-email-sender";
+import { SupabaseDashboardEmailSenderStore } from "@/lib/leads/dashboard-email-sender-store";
 
 export const TRANSACTIONAL_OUTBOX_SOURCE = "ai_audit_transactional";
 export const TRANSACTIONAL_OUTBOX_PROVIDER = "oasis_transactional_outbox";
@@ -15,7 +37,169 @@ export type QueueChannelResult = {
   queued: boolean;
   interactionId?: string;
   reason?: string;
+  /** Email only: what the send at submit did (sendQueuedConfirmationNow). */
+  immediate?: ImmediateSendResult;
 };
+
+/** The display name on the confirmation, from CC's own mailbox. */
+export const CONFIRMATION_FROM_NAME = "Conaugh McKenna";
+
+export type ImmediateSendResult = {
+  /** sent | left_for_drain (the cron retries it) | delivery_unknown | suppressed | raced (someone else had it). */
+  status: "sent" | "left_for_drain" | "delivery_unknown" | "suppressed" | "raced";
+  reason?: string;
+  messageId?: string;
+};
+
+export type ImmediateSendDeps = {
+  /** The Worker's EMAIL binding, or null for "not bound"; looked up when absent. */
+  binding?: CloudflareEmailBinding | null;
+  now?: Date;
+  claimToken?: () => string;
+  optOut?: typeof oasisOptOutGate;
+};
+
+const QUEUE_COLUMNS =
+  "id,tenant_id,lead_id,type,channel,direction,agent_source,provider,provider_message_id,subject,content,content_preview,to_email,metadata,created_at,sent_at";
+
+/**
+ * THE CONFIRMATION LEAVES AT SUBMIT (2026-12-01). The row queueOne just wrote
+ * used to wait for the cron drain (app/api/cron/dashboard-email-sender), and
+ * the drain waits on switches nobody can see from here. This tries it at once,
+ * through Cloudflare Email Sending as conaugh@oasisai.work, with exactly the
+ * message the drain would send (dashboardEmailContent + composeOasisMessage:
+ * subject, body, signature, footer, List-Unsubscribe).
+ *
+ * The drain's own rules, so the two can never both send it: the row is claimed
+ * by compare-and-set (queued -> sending, a claim token and a lease) before
+ * anything leaves; on success the canonical email_sent receipt is written
+ * first, then the row is marked sent with Cloudflare's message id. A refusal
+ * that proves nothing left puts the row back as "retry" for the drain's next
+ * pass (Gmail); a send that may have gone is delivery_unknown, as the drain
+ * parks an ambiguous SMTP failure, never sent twice. No binding (local dev, a
+ * deploy without it) or the kill switch leaves the row exactly as queued.
+ */
+export async function sendQueuedConfirmationNow(
+  db: SupabaseClient,
+  input: { tenantId: string; interactionId: string },
+  deps: ImmediateSendDeps = {},
+): Promise<ImmediateSendResult> {
+  if ((process.env.BRAVO_FORCE_DRY_RUN || "").trim() === "1") return { status: "left_for_drain", reason: "dry_run" };
+  const binding = "binding" in deps ? (deps.binding ?? null) : await cloudflareEmailBinding();
+  if (!binding) return { status: "left_for_drain", reason: "not_bound" };
+
+  const read = await db
+    .from("lead_interactions")
+    .select(QUEUE_COLUMNS)
+    .eq("id", input.interactionId)
+    .eq("tenant_id", input.tenantId)
+    .maybeSingle();
+  const row = (read.data as DashboardEmailQueueRow | null) ?? null;
+  if (read.error || !row) return { status: "left_for_drain", reason: read.error ? "row_read_failed" : "row_missing" };
+  const metadata = dashboardEmailMetadata(row.metadata);
+  if (!isDashboardEmailLane(row) || dashboardEmailLane(row) !== "ai_audit_transactional" || metadata.status !== "queued") {
+    return { status: "raced", reason: `status ${String(metadata.status ?? "unknown")}` };
+  }
+
+  const now = deps.now ?? new Date();
+  const at = now.toISOString();
+  const store = new SupabaseDashboardEmailSenderStore(db);
+  const claimToken = (deps.claimToken ?? randomUUID)();
+  const claimed: DashboardEmailQueueRow = {
+    ...row,
+    metadata: {
+      ...metadata,
+      status: "sending",
+      claim_token: claimToken,
+      claimed_at: at,
+      lease_expires_at: new Date(now.getTime() + DASHBOARD_EMAIL_CLAIM_LEASE_MS).toISOString(),
+    },
+  };
+  if (!(await store.compareAndSet(row, { status: "queued", claimedAt: null }, { metadata: claimed.metadata as Record<string, unknown> }))) {
+    return { status: "raced" };
+  }
+  const attempts = Number(metadata.attempts ?? 0) + 1;
+  const transition = async (write: Record<string, unknown>, sentAt?: string) => {
+    const ok = await store
+      .compareAndSet(claimed, { status: "sending", claimToken }, { metadata: write, ...(sentAt ? { sentAt } : {}) })
+      .catch((error: unknown) => {
+        console.error("[transactional-outbox] state write failed", { id: row.id, error: error instanceof Error ? error.message.slice(0, 200) : String(error) });
+        return false;
+      });
+    if (!ok) console.error("[transactional-outbox] the claimed row changed under the send at submit", { id: row.id });
+  };
+  const backToDrain = (reason: string) =>
+    transition({
+      ...withoutLiveLease(dashboardEmailMetadata(claimed.metadata)),
+      status: "retry",
+      attempts,
+      last_attempt_at: at,
+      next_attempt_at: at,
+      send_error: reason.slice(0, 500),
+    });
+
+  const message = dashboardEmailContent(row);
+  // The same opt-out lists the drain's Gmail send reads, before anything leaves.
+  const refused = await (deps.optOut ?? oasisOptOutGate)({ tenantId: row.tenant_id, to: message.to });
+  if (refused?.reason === "suppressed") {
+    await transition(terminalMetadata(claimed, "suppressed", at, `${refused.reason}: ${refused.error}`, attempts));
+    return { status: "suppressed" };
+  }
+  if (refused) {
+    await backToDrain(`${refused.reason}: ${refused.error}`);
+    return { status: "left_for_drain", reason: refused.reason };
+  }
+  // A copy to a requesting rep is the Gmail path's (this send carries no Cc).
+  if (message.copy) {
+    await backToDrain("copied to a rep: left for the drain");
+    return { status: "left_for_drain", reason: "has_copy" };
+  }
+
+  const composed = composeOasisMessage({
+    to: message.to,
+    subject: message.subject,
+    body: message.body,
+    signer: resolveSignerForOperator("", { brand: "oasis" }),
+    fromAddress: OASIS_FOUNDER_MAILBOX,
+    idempotencyKey: dashboardEmailIdempotencyKey(row),
+  });
+  const sent = await sendWithCloudflare(
+    {
+      from: { email: OASIS_FOUNDER_MAILBOX, name: CONFIRMATION_FROM_NAME },
+      to: message.to,
+      ...(composed.replyTo ? { replyTo: composed.replyTo } : {}),
+      subject: composed.subject,
+      text: composed.text,
+      headers: composed.headers,
+    },
+    { binding, label: "ai-audit-confirmation" },
+  );
+  if (sent.ok) {
+    try {
+      await store.recordReceipt(claimed, { at, via: "cloudflare_email", messageId: sent.messageId, fromAddress: OASIS_FOUNDER_MAILBOX });
+    } catch (error) {
+      console.error("[transactional-outbox] receipt not recorded", { id: row.id, error: error instanceof Error ? error.message.slice(0, 200) : String(error) });
+    }
+    await transition(
+      {
+        ...sentMetadata(claimed, at),
+        sent_via: "cloudflare_email",
+        message_id: sent.messageId,
+        from_address: OASIS_FOUNDER_MAILBOX,
+        attempts,
+        last_attempt_at: at,
+      },
+      at,
+    );
+    return { status: "sent", messageId: sent.messageId };
+  }
+  if (!provesNotSent(sent.code)) {
+    await transition(terminalMetadata(claimed, "delivery_unknown", at, `cloudflare ${sent.code}: it may have gone, so it is not sent again`, attempts));
+    return { status: "delivery_unknown", reason: sent.code };
+  }
+  await backToDrain(`cloudflare ${sent.code}`);
+  return { status: "left_for_drain", reason: sent.code };
+}
 
 export type QueueAiAuditConfirmationResult = {
   email: QueueChannelResult;
@@ -150,11 +334,13 @@ export async function queueAiAuditConfirmation(input: {
   emailSubject: string;
   emailBody: string;
   smsBody: string;
+  /** Tests replace the binding, the clock and the opt-out read of the send at submit. */
+  immediate?: ImmediateSendDeps;
 }): Promise<QueueAiAuditConfirmationResult> {
   const email = normalizeConsentSubject("email", input.email);
   const phone = normalizeConsentSubject("sms", input.phone);
 
-  const emailResult = email
+  const emailResult: QueueChannelResult = email
     ? await queueOne({
         ...input,
         channel: "email",
@@ -164,6 +350,19 @@ export async function queueAiAuditConfirmation(input: {
         consentBasis: "requested_service",
       })
     : { queued: false, reason: "no_usable_email" };
+  // The row this call wrote is sent now, not on the drain's next pass. A row
+  // that was already there (a repeat submission) is the drain's: it may be
+  // waiting on a retry this must not jump.
+  if (emailResult.queued && emailResult.interactionId) {
+    emailResult.immediate = await sendQueuedConfirmationNow(
+      input.db,
+      { tenantId: input.tenantId, interactionId: emailResult.interactionId },
+      input.immediate ?? {},
+    ).catch((error: unknown): ImmediateSendResult => {
+      console.error("[transactional-outbox] send at submit threw; the drain has the row", error instanceof Error ? error.message.slice(0, 200) : String(error));
+      return { status: "left_for_drain", reason: "threw" };
+    });
+  }
 
   let smsResult: QueueChannelResult = { queued: false, reason: "no_usable_phone" };
   if (phone) {

@@ -100,6 +100,9 @@ const TESTS = [
   // The website check answers at once: the visitor's report email (one per
   // scan, one a day per address, never for a partner) and CC's alert.
   "tests/site-scan-report-email.test.ts",
+  // The AI-audit confirmation leaves at submit through Cloudflare; the cron
+  // drain is its retry, and both write the canonical email_sent receipt.
+  "tests/ai-audit-confirmation-cloudflare.test.ts",
   "tests/middleware-prefix.test.ts",
   "tests/pipeline-inline-stage.test.ts",
   "tests/onboarding-gate.test.ts",

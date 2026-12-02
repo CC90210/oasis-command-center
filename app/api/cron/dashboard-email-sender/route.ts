@@ -14,8 +14,8 @@ import { resolveSignerForOperator } from "@/lib/config/agents";
 import { isDryRun } from "@/lib/integrations/send-mode";
 import { sendOasisSharedGmail } from "@/lib/integrations/oasis-shared-gmail-send";
 import {
+  dashboardEmailContent,
   dashboardEmailCredentialReadiness,
-  dashboardEmailMetadata,
   dashboardEmailSenderEnabled,
   runDashboardEmailSender,
 } from "@/lib/leads/dashboard-email-sender";
@@ -24,8 +24,6 @@ import { SupabaseDashboardEmailSenderStore } from "@/lib/leads/dashboard-email-s
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 export const maxDuration = 120;
-
-const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
 async function handle(req: NextRequest): Promise<NextResponse> {
   const denied = checkCronAuth(req);
@@ -69,18 +67,15 @@ async function handle(req: NextRequest): Promise<NextResponse> {
       store,
       dryRun,
       send: async ({ row, idempotencyKey }) => {
-        const metadata = dashboardEmailMetadata(row.metadata);
-        const requestedBy = typeof metadata.requested_by_email === "string"
-          ? metadata.requested_by_email.trim()
-          : "";
-        const copy = EMAIL_RE.test(requestedBy) ? requestedBy : null;
-        const signer = resolveSignerForOperator(copy || "", { brand: "oasis" });
+        // The same message the AI audit's send at submit builds (dashboardEmailContent).
+        const message = dashboardEmailContent(row);
+        const signer = resolveSignerForOperator(message.copy || "", { brand: "oasis" });
         return sendOasisSharedGmail({
           tenantId: row.tenant_id,
-          to: (row.to_email || "").trim(),
-          ...(copy ? { cc: copy, replyTo: copy } : {}),
-          subject: (row.subject || "").trim() || "(no subject)",
-          body: (row.content || row.content_preview || "").trim(),
+          to: message.to,
+          ...(message.copy ? { cc: message.copy, replyTo: message.copy } : {}),
+          subject: message.subject,
+          body: message.body,
           signer,
           idempotencyKey,
         });
