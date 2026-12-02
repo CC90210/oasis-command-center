@@ -4,7 +4,7 @@ import { Calendar, Mail, ShieldCheck } from "lucide-react";
 import { Reveal } from "@/components/marketing/Reveal";
 import { Section, Eyebrow } from "@/components/marketing/Section";
 import { AuditForm } from "@/components/marketing/AuditForm";
-import { AUDIT_FUNNEL, BOOKING_URL, CONTACT_EMAIL } from "@/lib/marketing/routes";
+import { AUDIT_FUNNEL, BOOKING_URL, BOOKING_URL_IS_EXTERNAL, CONTACT_EMAIL } from "@/lib/marketing/routes";
 import { resolveConsentIdentity } from "@/lib/consent/ledger-identity";
 
 /**
@@ -40,7 +40,7 @@ const ALTERNATES = [
           body: "Thirty minutes. We map what to automate first. No pitch deck.",
           href: BOOKING_URL,
           action: "Pick a time",
-          external: true,
+          external: BOOKING_URL_IS_EXTERNAL,
         },
       ]
     : []),

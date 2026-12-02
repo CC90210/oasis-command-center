@@ -210,8 +210,10 @@ export function buildDraft(
   // configured, and an absent link must not silently remove the ask: a reply
   // naming two times books just as well, and it is the sentence a person would
   // write anyway.
+  // The link is OASIS's own calendar, /book, which books 30-minute calls (lib/marketing/routes.ts OWN_BOOKING_URL,
+  // 2026-12-02). The bound must match what the page books: "15-minute slot" here would promise less than it gives.
   const booking = bookingUrl
-    ? `If it's easier than phone tag, you can grab a 15-minute slot here and pick whatever time suits you:\n${bookingUrl}`
+    ? `If it's easier than phone tag, you can book a 30-minute call here and pick whatever time suits you:\n${bookingUrl}`
     : "If it's easier than phone tag, reply with a couple of times that suit you this week and I'll send an invite. Fifteen minutes is plenty.";
 
   const what =

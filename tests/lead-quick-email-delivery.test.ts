@@ -221,8 +221,10 @@ run("with no link the email still ASKS for a meeting", () => {
   assert.match(draft.body, /reply with a couple of times/i, "going silent loses the meeting");
   assert.ok(!draft.body.includes("http"), "and it must not emit a link it does not have");
 
-  const withLink = buildDraft("follow_up", lead, "https://calendar.app.google/live-one");
-  assert.match(withLink.body, /grab a 15-minute slot/);
+  const withLink = buildDraft("follow_up", lead, "https://oasisai.work/book");
+  // OASIS's own calendar books 30-minute calls (2026-12-02).
+  assert.match(withLink.body, /book a 30-minute call here/);
+  assert.ok(withLink.body.includes("https://oasisai.work/book"));
 });
 
 // ── The HTML a prospect actually opens ─────────────────────────────────────

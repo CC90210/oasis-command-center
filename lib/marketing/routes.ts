@@ -144,8 +144,17 @@ export function marketingCanonicalPath(pathname: string): string | null {
  *
  * Resolution lives in lib/booking-link.ts so the site, the quick email and the
  * qualified-lead email cannot drift onto different values again.
+ *
+ * Since 2026-12-02 the fallback is OASIS's own calendar, the /book page this
+ * app serves (app/book): CC, "we've built our own calendar and meeting
+ * system". Unlike the Google schedule it ships with this code, so it cannot be
+ * deleted out from under the site (tests/marketing-booking-cta.test.ts). It is
+ * absolute because the pipeline's quick email to a lead carries it too.
  */
-export const BOOKING_URL = resolveBookingUrl();
+export const OWN_BOOKING_URL = `${SITE_ORIGIN}/book`;
+export const BOOKING_URL = resolveBookingUrl() || OWN_BOOKING_URL;
+/** Our own page opens in the same tab; an outside calendar opens in a new one. */
+export const BOOKING_URL_IS_EXTERNAL = !BOOKING_URL.startsWith(`${SITE_ORIGIN}/`);
 
 /**
  * The address a prospect or a client should write to: support@oasisai.work.

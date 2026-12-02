@@ -335,7 +335,8 @@ run("findings beat the one-line condition when both are real", () => {
 run("the booking link appears when given and is absent when suppressed", () => {
   const withLink = buildDraft("info_request", lead(), BOOKING);
   assert.ok(withLink.body.includes(BOOKING), "booking link missing");
-  assert.match(withLink.body, /15-minute/, "the ask must bound the time commitment");
+  // /book books 30-minute calls; the bound must match the page (2026-12-02).
+  assert.match(withLink.body, /30-minute call/, "the ask must bound the time commitment");
 
   // hasBookedMeeting passes "" — a second self-book link would let them book a
   // conflicting time against an already-agreed meeting.

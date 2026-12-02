@@ -25,11 +25,15 @@ import { resolveConsentIdentity } from "@/lib/consent/ledger-identity";
 
 export const metadata: Metadata = {
   // `absolute` bypasses the layout's "%s · OASIS AI" template — the brand
-  // is already the first two words of this title, and the template would
-  // render "OASIS AI — Operational agentic systems · OASIS AI".
-  title: { absolute: "OASIS AI · Operational Agentic Systems Increasing Scalability" },
+  // is already the first words of this title, and the template would repeat it.
+  // Search Console, 2026-10-31 → 11-27: "oasis ai" was the home page's search
+  // (2,544 impressions) at position 6.7 with a 4.4% click rate, beside other
+  // products called Oasis. The title now carries the full name and what we do
+  // in plain words, so a searcher can tell this OASIS from the others; the
+  // acronym stays on the page itself, in the share card and in the entity data.
+  title: { absolute: "OASIS AI Solutions · Custom AI agents for your business" },
   description:
-    "Operational Agentic Systems Increasing Scalability. OASIS builds AI agents that hold a seat in your business: operations, marketing, finance, legal. Plus the systems they run on. Working internationally.",
+    "OASIS AI Solutions builds AI agents that hold a seat in your business (operations, marketing, finance, legal) and the systems they run on. Based in Collingwood, Ontario; working internationally.",
   alternates: { canonical: "/" },
   // No openGraph override here on purpose. Next merges metadata shallowly:
   // a page-level openGraph object REPLACES the layout's, and that includes

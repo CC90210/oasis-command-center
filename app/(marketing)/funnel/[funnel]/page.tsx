@@ -10,7 +10,7 @@ import { Eyebrow, Section, SectionHead } from "@/components/marketing/Section";
 import { CHECKOUT_OFFERS, resolveCheckoutOffer } from "@/lib/checkout/catalog";
 import { verifyOfferCheckout } from "@/lib/checkout/stripe";
 import { resolveConsentIdentity } from "@/lib/consent/ledger-identity";
-import { AUDIT_FUNNEL, BOOKING_URL } from "@/lib/marketing/routes";
+import { AUDIT_FUNNEL, BOOKING_URL, BOOKING_URL_IS_EXTERNAL } from "@/lib/marketing/routes";
 import { googleAdsPurchaseDestination } from "@/lib/marketing/google-ads";
 import { getSessionUser } from "@/lib/supabase-server";
 
@@ -71,7 +71,7 @@ function AuditPage() {
               <p className="mt-6 max-w-xl text-[18px] leading-relaxed text-fg-muted">
                 A short intake, an honest diagnosis, and a build recommendation tied to time, revenue, or response speed. No generic AI wish list.
               </p>
-              {BOOKING_URL ? <div className="mt-8"><CtaLink href={BOOKING_URL} external>Book a strategy call</CtaLink></div> : null}
+              {BOOKING_URL ? <div className="mt-8"><CtaLink href={BOOKING_URL} external={BOOKING_URL_IS_EXTERNAL}>Book a strategy call</CtaLink></div> : null}
               {/* The free scan is the front door to this audit (CC, 2026-11-13): one click for anyone not ready to fill in the form. */}
               <p className="mt-8 max-w-xl border-l border-signal/50 pl-4 text-[15px] leading-relaxed text-fg-muted">
                 Not ready for the full audit?{" "}
@@ -131,7 +131,7 @@ function CommandCenterPage() {
             <p className="mt-7 max-w-2xl text-[18px] leading-relaxed text-fg-muted">
               The Command Center is where agent work becomes accountable business work: assigned, permissioned, observable, and tied to a real next step.
             </p>
-            <div className="mt-9"><CtaLink href={demoHref} external={Boolean(BOOKING_URL)}>See it live</CtaLink></div>
+            <div className="mt-9"><CtaLink href={demoHref} external={Boolean(BOOKING_URL) && BOOKING_URL_IS_EXTERNAL}>See it live</CtaLink></div>
           </Reveal>
         </div>
       </section>
