@@ -1,7 +1,7 @@
 /**
  * POST /api/internal/mail-canary - one email through Cloudflare Email Sending
- * to support+canary@oasisai.work, for the daily VPS check that the binding
- * still delivers. Authenticated inside, with the support inbox's HMAC and
+ * to the fixed canary address (MAIL_CANARY_ADDRESS), for the daily VPS check
+ * that the binding still delivers. Authenticated inside, with the support inbox's HMAC and
  * SUPPORT_INGEST_SECRET_BEA, so middleware.ts lists the path as public.
  * Everything else is lib/email/mail-canary.ts.
  */

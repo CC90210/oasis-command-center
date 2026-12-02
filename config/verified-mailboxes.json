@@ -10,6 +10,11 @@
       "file": "lib/reply-identity.ts",
       "address": "support+acmehvac@oasisai.work",
       "why": "A doc comment showing the SHAPE of the per-client subaddress mode for a made-up client. The module has no default address; the real one is an operator choice at provisioning time. Nothing renders or sends to it."
+    },
+    {
+      "file": "lib/email/mail-canary.ts",
+      "address": "support+canary@oasisai.work",
+      "why": "Not a contact and never published: the mail canary's fixed recipient (MAIL_CANARY_ADDRESS), a plus-address of the verified support@ mailbox, which Google Workspace delivers to support@. The daily VPS check sends to it through POST /api/internal/mail-canary and reads it back there, which is its verification. Nothing renders it."
     }
   ]
 }
