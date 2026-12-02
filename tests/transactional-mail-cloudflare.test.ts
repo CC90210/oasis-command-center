@@ -168,6 +168,16 @@ async function main() {
     assert.equal(r.sent, false);
     assert.equal(smtp.mails.length, 0);
     assert.equal((await outcomeRow(leadId))[0].meta.status, "delivery_unknown");
+    const again = await deliver({ binding: fakeBinding().binding }, { lead: leadId, to: `friend${n - 1}@example.test` });
+    assert.deepEqual(again.r, { sent: false, reason: "already_sent" }, "a welcome that may have gone blocks a second one");
+  });
+
+  await check("welcome: a failure's row records why, and does not stop a later attempt from sending", async () => {
+    const failed = await quiet(() => deliver({ binding: fakeBinding("refuse").binding }));
+    assert.equal(failed.r.sent, false);
+    const later = await deliver({ binding: fakeBinding().binding }, { lead: failed.leadId, to: `friend${n - 1}@example.test` });
+    assert.deepEqual(later.r, { sent: true, reason: undefined });
+    assert.deepEqual((await outcomeRow(failed.leadId)).map((row) => row.meta.status).sort(), ["failed", "sent"]);
   });
 
   await check("welcome: one per lead (a second call is already_sent), and an opted-out address gets nothing", async () => {
@@ -276,6 +286,21 @@ async function main() {
     assert.equal(cf.sent.length, 1);
   });
 
+  await check("auto-reply: an opt-out filed from OASIS's support mail is honoured on OASIS's other workspace's form", async () => {
+    const WEBDEV = "42423fde-be8b-454f-932a-750e8c9b743d";
+    await raw.execute({ sql: "INSERT INTO forms (id, tenant_id, slug, name, auto_reply) VALUES ('form-webdev', ?, 'quote', 'Website quote', ?)", args: [WEBDEV, JSON.stringify({ enabled: true })] });
+    await raw.execute({ sql: "INSERT INTO email_suppressions (tenant_id, email) VALUES (?, 'unsubscribed@acme.test')", args: [OASIS] });
+    const cf = fakeBinding();
+    const r = await quiet(() =>
+      autoReply.maybeSendFormAutoReply(
+        { db, form: { id: "form-webdev", tenant_id: WEBDEV, slug: "quote", name: "Website quote" }, leadId: "lead-webdev", answers: { email: "unsubscribed@acme.test" } },
+        { binding: cf.binding, slot: fakeSlots() },
+      ),
+    );
+    assert.deepEqual(r, { status: "skipped", reason: "opted_out" });
+    assert.equal(cf.sent.length, 0);
+  });
+
   await check("auto-reply: a line break in the form's name never reaches a header", () => {
     const m = autoReply.composeFormAutoReply({ formName: "Quote\r\nBcc: victim@example.test", nextSteps: "x" });
     assert.doesNotMatch(m.subject, /[\r\n]/);
@@ -301,7 +326,10 @@ async function main() {
     assert.doesNotMatch(pushed[0].text, /@/, "no address in the alert");
     assert.equal(await auth.alertPasswordResetFailure("not_configured", { push, slot }), "held");
     assert.equal(pushed.length, 1);
-    assert.equal(await quiet(() => auth.alertPasswordResetFailure("send_failed", { push: async () => ({ delivered: false, outcome: "Not sent" }), slot: fakeSlots() })), "not_sent");
+    // An alert that reached nobody gives its hour back, so the next failure tries again.
+    const lonely = fakeSlots();
+    assert.equal(await quiet(() => auth.alertPasswordResetFailure("send_failed", { push: async () => ({ delivered: false, outcome: "Not sent" }), slot: lonely })), "not_sent");
+    assert.equal(await auth.alertPasswordResetFailure("send_failed", { push, slot: lonely }), "sent");
   });
 
   await check("reset failure: the route alerts after its answer, with the code alone, and still answers the same", () => {

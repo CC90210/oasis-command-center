@@ -7,6 +7,7 @@ import { normalizeConsentSubject } from "@/lib/consent/ledger-disclosure";
 import { publishAgentEvent } from "@/lib/manifest/events";
 import { resolveSignerForOperator } from "@/lib/config/agents";
 import { composeOasisMessage, oasisOptOutGate } from "@/lib/integrations/oasis-shared-gmail-send";
+import { isDryRun } from "@/lib/integrations/send-mode";
 import {
   OASIS_FOUNDER_MAILBOX,
   cloudflareEmailBinding,
@@ -66,7 +67,7 @@ const QUEUE_COLUMNS =
  * THE CONFIRMATION LEAVES AT SUBMIT (2026-12-01). The row queueOne just wrote
  * used to wait for the cron drain (app/api/cron/dashboard-email-sender), and
  * the drain waits on switches nobody can see from here. This tries it at once,
- * through Cloudflare Email Sending as conaugh@oasisai.work, with exactly the
+ * through Cloudflare Email Sending from CC's own mailbox (OASIS_FOUNDER_MAILBOX, the drain's OASIS_MAIL_FROM), with exactly the
  * message the drain would send (dashboardEmailContent + composeOasisMessage:
  * subject, body, signature, footer, List-Unsubscribe).
  *
@@ -77,14 +78,20 @@ const QUEUE_COLUMNS =
  * that proves nothing left puts the row back as "retry" for the drain's next
  * pass (Gmail); a send that may have gone is delivery_unknown, as the drain
  * parks an ambiguous SMTP failure, never sent twice. No binding (local dev, a
- * deploy without it) or the kill switch leaves the row exactly as queued.
+ * deploy without it) leaves the row exactly as queued.
+ *
+ * THE DASHBOARD'S SEND MODE STILL DECIDES, as it does for the drain this
+ * short-cuts: isDryRun("email") (BRAVO_FORCE_DRY_RUN, LIVE_SEND_EMAIL,
+ * DASHBOARD_LIVE_SEND). In dry run the row is left queued and the AI-audit
+ * alert says so ("not sent at once: dry_run"); the drain's own job switch
+ * (OASIS_DASHBOARD_EMAIL_SENDER_FORWARD) is not needed for a send made here.
  */
 export async function sendQueuedConfirmationNow(
   db: SupabaseClient,
   input: { tenantId: string; interactionId: string },
   deps: ImmediateSendDeps = {},
 ): Promise<ImmediateSendResult> {
-  if ((process.env.BRAVO_FORCE_DRY_RUN || "").trim() === "1") return { status: "left_for_drain", reason: "dry_run" };
+  if (isDryRun("email")) return { status: "left_for_drain", reason: "dry_run" };
   const binding = "binding" in deps ? (deps.binding ?? null) : await cloudflareEmailBinding();
   if (!binding) return { status: "left_for_drain", reason: "not_bound" };
 

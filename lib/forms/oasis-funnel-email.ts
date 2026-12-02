@@ -13,8 +13,8 @@
  * Idempotent per lead (one welcome), suppression-checked fail-closed, and fully
  * soft-fail: every error is caught + logged; the submission is never affected.
  *
- * TRANSPORT (2026-12-01): Cloudflare Email Sending first, as
- * "Conaugh McKenna" <conaugh@oasisai.work>, the same text and HTML; the Gmail
+ * TRANSPORT (2026-12-01): Cloudflare Email Sending first, as "Conaugh McKenna"
+ * from CC's own mailbox (OASIS_FOUNDER_MAILBOX), the same text and HTML; the Gmail
  * app password over SMTP only when Cloudflare's refusal proves nothing left.
  * Every attempted send leaves its outcome row, a failure included.
  */
@@ -258,14 +258,16 @@ export async function deliverWelcomeEmail(
 
   // Idempotency — one email per (lead, source). A returning, smart-matched lead
   // that re-submits is not re-emailed. Scoped BY SOURCE so an ai-audit
-  // confirmation and a funnel welcome do not suppress each other.
+  // confirmation and a funnel welcome do not suppress each other. Only an email
+  // that went (or may have gone) blocks: a failure's outcome row records why it
+  // did not, and a later attempt may still send it.
   const prior = await db
     .from("lead_interactions")
-    .select("id")
+    .select("id, type, metadata")
     .eq("tenant_id", tenantId)
     .eq("lead_id", leadId)
     .eq("agent_source", source)
-    .limit(1);
+    .limit(50);
   if (prior.error) {
     // FAIL CLOSED: an unreadable idempotency state must not authorise a
     // second transactional email to the same lead.
@@ -276,7 +278,21 @@ export async function deliverWelcomeEmail(
     });
     return { sent: false, reason: "idempotency_check_failed" };
   }
-  if ((prior.data?.length ?? 0) > 0) {
+  const wentOrMayHave = (prior.data ?? []).some((r) => {
+    const row = r as { type?: unknown; metadata?: unknown };
+    if (row.type !== "email_queued") return true;
+    let meta: unknown = row.metadata;
+    if (typeof meta === "string") {
+      try {
+        meta = JSON.parse(meta);
+      } catch {
+        return true;
+      }
+    }
+    const status = meta && typeof meta === "object" ? (meta as { status?: unknown }).status : undefined;
+    return status !== "failed";
+  });
+  if (wentOrMayHave) {
     return { sent: false, reason: "already_sent" };
   }
 

@@ -51,6 +51,9 @@ const quiet = async <T>(fn: () => Promise<T>): Promise<T> => {
 };
 
 async function main() {
+  // Email is live on this deployment (the dashboard's send mode); one check below turns it off.
+  for (const k of ["BRAVO_FORCE_DRY_RUN", "DASHBOARD_LIVE_SEND"]) delete process.env[k];
+  process.env.LIVE_SEND_EMAIL = "1";
   const raw = await setupDatabase();
   await raw.executeMultiple(`
     CREATE UNIQUE INDEX ux_lead_interactions_provider_msg ON lead_interactions (provider, provider_message_id);
@@ -255,6 +258,19 @@ async function main() {
       assert.equal(cf.sent.length, 0);
     } finally {
       delete process.env.BRAVO_FORCE_DRY_RUN;
+    }
+  });
+
+  await check("the dashboard's send mode still decides, as it does for the drain: email in dry run sends nothing at submit", async () => {
+    delete process.env.LIVE_SEND_EMAIL;
+    try {
+      const cf = fakeBinding();
+      const { result } = await submit({ binding: cf.binding, optOut: clear });
+      assert.deepEqual(result.email.immediate, { status: "left_for_drain", reason: "dry_run" });
+      assert.equal(cf.sent.length, 0);
+      assert.equal((await queueRow(result.email.interactionId!)).meta.status, "queued", "the row waits, exactly as the drain left it");
+    } finally {
+      process.env.LIVE_SEND_EMAIL = "1";
     }
   });
 

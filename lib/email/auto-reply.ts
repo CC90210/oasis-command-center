@@ -14,9 +14,11 @@
  *      lib/pair-rate-limit.ts claimCappedSlot, which every isolate shares; the
  *      in-memory rateLimit would not), so a stranger cannot use OASIS's public
  *      forms to mail someone else over and over;
- *   4. the opt-out lists (checkSuppression: global rows too, fail closed);
+ *   4. the opt-out lists, as support mail reads them (oasisOptOutGate: the
+ *      workspace's, the global ones and OASIS's own, fail closed);
  *   5. Cloudflare Email Sending as "OASIS AI" <support@oasisai.work>, replies to
- *      conaugh@oasisai.work, with the support footer and its opt-out link;
+ *      CC's own mailbox (OASIS_FOUNDER_MAILBOX), with the support footer and
+ *      its opt-out link;
  *   6. the outcome written on the row, sent or not and why: never silent.
  *
  * No Gmail fallback: a refusal is written on the row and the caller reports it
@@ -26,8 +28,7 @@
 import "server-only";
 import { createHash } from "node:crypto";
 import type { SupabaseClient } from "@supabase/supabase-js";
-import { checkSuppression } from "@/lib/email/suppression-scope";
-import { composeOasisMessage } from "@/lib/integrations/oasis-shared-gmail-send";
+import { composeOasisMessage, oasisOptOutGate } from "@/lib/integrations/oasis-shared-gmail-send";
 import { claimCappedSlot, type CappedSlot } from "@/lib/pair-rate-limit";
 import { OASIS_SUPPORT_EMAIL } from "@/lib/legal/constants";
 import {
@@ -172,11 +173,13 @@ export async function sendPublicAutoReply(input: AutoReplyInput, deps: AutoReply
     return finish({ status: "skipped", reason: "throttled" });
   }
 
-  // 4. The opt-out lists, fail closed.
-  const supp = await checkSuppression(input.db, input.tenantId, to);
-  if (supp.checkFailed || supp.suppressed) {
+  // 4. The opt-out lists, fail closed: the workspace's own, the global ones, and
+  // OASIS's own (where this email's footer link files an opt-out), as every
+  // support mail reads them (oasisOptOutGate, purpose "support").
+  const refused = await oasisOptOutGate({ tenantId: input.tenantId, to, purpose: "support" });
+  if (refused) {
     await slot.release();
-    return finish(supp.checkFailed ? { status: "failed", reason: "suppression_check_failed" } : { status: "skipped", reason: "opted_out" });
+    return finish(refused.reason === "suppressed" ? { status: "skipped", reason: "opted_out" } : { status: "failed", reason: "suppression_check_failed" });
   }
 
   // 5. The support footer and its one-click opt-out, as every OASIS support mail carries.

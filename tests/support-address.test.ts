@@ -91,6 +91,8 @@ const IDENTITY_FILES: Record<string, string> = {
   "lib/cloud-tools.ts": "the lead-import tool tells the operator's agent which teammate logins may own a batch (CC or Adon)",
   "lib/config/agents.ts": "a comment recording why CC's login fell off the SunBiz signer roster (2026-09-08)",
   "lib/email/brands.ts": "the OASIS SALES mailbox default when OASIS_MAIL_FROM is unset; support mail never uses it",
+  "lib/email/cloudflare-mail.ts":
+    "CC's own mailbox as the Cloudflare EMAIL binding's second allowed sender (wrangler.jsonc): mail to leads that leaves as CC (the AI-audit confirmation, the funnel welcome) and the Reply-To of automatic replies; support mail still leaves from support@",
   "lib/founders-finances/access.ts": "the finance allowlist: CC's login owns his personal books",
   "lib/founders-marketing-core.ts": 'maps CC\'s login to the author name "CC" in the founders\' marketing portal',
   "lib/integrations/google-calendar.ts": "founder-audit invites copy CC by default (GOOGLE_FOUNDER_MEETING_CC_EMAIL)",

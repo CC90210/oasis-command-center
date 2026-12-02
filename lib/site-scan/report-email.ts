@@ -4,7 +4,7 @@
  * lib/site-scan/claim.ts claimScan succeeds), 2026-12-01:
  *
  *   1. THEY GET AN EMAIL, at once: "Your website check for <domain>", from
- *      "OASIS AI" <support@oasisai.work>, replies to conaugh@oasisai.work, with
+ *      "OASIS AI" <support@oasisai.work>, replies to CC (OASIS_FOUNDER_MAILBOX), with
  *      the link to their report (/scan/<id>, the page that showed it) and
  *      nothing they did not ask for. Seven visitors left their details between
  *      2026-11-28 and 12-01 and none got anything. One per scan, at most one a

@@ -78,8 +78,11 @@ export async function alertPasswordResetFailure(
     delivered: false,
     outcome: err instanceof Error ? err.message : "alert_error",
   }));
-  if (!r.delivered) console.error("[auth-email] reset failure alert not delivered", { outcome: r.outcome.slice(0, 200) });
-  return r.delivered ? "sent" : "not_sent";
+  if (r.delivered) return "sent";
+  // Nobody was reached: the next failure may try again rather than wait the hour out.
+  await place.release();
+  console.error("[auth-email] reset failure alert not delivered", { outcome: r.outcome.slice(0, 200) });
+  return "not_sent";
 }
 
 /**
