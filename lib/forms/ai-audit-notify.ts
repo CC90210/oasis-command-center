@@ -36,6 +36,7 @@ import {
   queueAiAuditConfirmation,
   TRANSACTIONAL_OUTBOX_SOURCE,
 } from "@/lib/forms/transactional-outbox";
+import { isMailCanaryAddress } from "@/lib/email/mail-canary";
 
 /** Distinct source tag → its own idempotency slot, so an ai-audit confirmation
  *  and a personal-funnel welcome never suppress each other for the same lead. */
@@ -302,6 +303,8 @@ export async function notifyAiAuditStarted(input: {
   // offer-page lead alert, so the two can never disagree about what a new lead
   // is. See lib/forms/first-submission.ts.
   if (!(await isFirstSubmissionForLead({ db, tenantId, formId, leadId, submissionId }))) return;
+  // The daily mail check's own address (lib/email/mail-canary.ts) never pages CC.
+  if (isMailCanaryAddress(answers.email)) return;
 
   // sendTelegram posts with parse_mode: "HTML", and every value below is
   // typed by a stranger into a public form. Unescaped, a company called
@@ -480,6 +483,8 @@ export async function notifyAiAuditSubmission(
   // Both writes use deterministic keys. A repeat submission repairs a missing
   // event or queue row without duplicating either one.
   const { emailNote, bookedCall } = await ensureAiAuditSubmissionDelivery(input);
+  // The daily mail check's own address (lib/email/mail-canary.ts) never pages CC.
+  if (isMailCanaryAddress(toEmail)) return;
 
   const alert = buildAiAuditAlert(answers, score, {
     bookedCall,

@@ -229,6 +229,12 @@ for (const support of [
 for (const notPublic of ["/api/internal/supportx", "/api/internal/support-admin", "/api/internal/supported/ingest"]) {
   assert.equal(isPublic(notPublic), false, `${notPublic} must stay session-gated — only /api/internal/support/* is public`);
 }
+// The daily mail canary (lib/email/mail-canary.ts) uses the same HMAC, so it
+// is reachable the same way: that one path, nothing beside it.
+assert.equal(isPublic("/api/internal/mail-canary"), true, "the mail canary is HMAC-gated inside its route and MUST bypass session middleware");
+for (const notPublic of ["/api/internal/mail-canaryx", "/api/internal/mail-canary-admin", "/api/internal/mail"]) {
+  assert.equal(isPublic(notPublic), false, `${notPublic} must stay session-gated — only /api/internal/mail-canary is public`);
+}
 
 // The tool runner (BEA, on CC's PC) posts to five routes under
 // /api/internal/tools/, each HMAC-gated inside (lib/tools/runner-auth.ts). Same
