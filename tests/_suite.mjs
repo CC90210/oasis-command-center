@@ -94,6 +94,12 @@ const TESTS = [
   // (lib/email/cloudflare-mail.ts): the From allow-list is wrangler.jsonc's,
   // header injection is refused, headers it would refuse are dropped.
   "tests/cloudflare-mail.test.ts",
+  // The daily mail canary (one fixed email, signed like the support routes) and
+  // its address never paging CC.
+  "tests/mail-canary.test.ts",
+  // The website check answers at once: the visitor's report email (one per
+  // scan, one a day per address, never for a partner) and CC's alert.
+  "tests/site-scan-report-email.test.ts",
   "tests/middleware-prefix.test.ts",
   "tests/pipeline-inline-stage.test.ts",
   "tests/onboarding-gate.test.ts",

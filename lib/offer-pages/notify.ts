@@ -33,6 +33,7 @@ import { recordAlertFailure } from "@/lib/forms/alert-failure";
 import { AI_AUDIT_SLUG, AI_AUDIT_TENANT_ID } from "@/lib/forms/oasis-ai-audit-seed";
 import { OASIS_FUNNEL_SLUG, OASIS_FUNNEL_TENANT_ID } from "@/lib/forms/oasis-funnel-seed";
 import { SUPPORT_FORM_SLUG, SUPPORT_FORM_TENANT_ID } from "@/lib/delivery/support-form";
+import { SCAN_OFFER_SLUG } from "@/lib/site-scan/offer";
 import { hasOfferPage } from "./store";
 
 /** Marker source for an undeliverable offer alert (never an idempotency key). */
@@ -40,11 +41,14 @@ export const OFFER_ALERT_SOURCE = "offer_page_alert";
 
 /**
  * Forms with an alert of their own, by EXACT workspace and slug (never a
- * prefix): the generic offer alert stays out of their way.
+ * prefix): the generic offer alert stays out of their way. The free scan's
+ * form alerts when the visitor's details reach the scan, with the report
+ * (lib/site-scan/report-email.ts), never at its form submit.
  */
 export function hasOwnFunnelAlert(form: { tenant_id: string; slug: string }): boolean {
   return (
     (form.tenant_id === AI_AUDIT_TENANT_ID && form.slug === AI_AUDIT_SLUG) ||
+    (form.tenant_id === AI_AUDIT_TENANT_ID && form.slug === SCAN_OFFER_SLUG) ||
     (form.tenant_id === OASIS_FUNNEL_TENANT_ID && form.slug === OASIS_FUNNEL_SLUG) ||
     (form.tenant_id === SUPPORT_FORM_TENANT_ID && form.slug === SUPPORT_FORM_SLUG)
   );

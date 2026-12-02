@@ -2,14 +2,19 @@
  * POST /api/scan/:id/claim — link the visitor's lead (its minted form token) to the scan and open
  * the AI audit engagement it continues as. The lead itself was created by POST /api/forms/submit.
  * Body: { token, claim_key } — the claim key came back from the POST /api/scan that started it.
+ *
+ * After the answer: the visitor's "Your website check for <domain>" email and CC's alert
+ * (lib/site-scan/report-email.ts followUpScanClaim). Never for a partner site's request.
  */
-import { NextResponse } from "next/server";
+import { NextResponse, after } from "next/server";
 import { AI_AUDIT_TENANT_ID } from "@/lib/forms/oasis-ai-audit-seed";
 import { clientIpFromHeaders } from "@/lib/api-helpers";
 import { readCappedJson, sameOrigin } from "@/lib/offer-pages/public-http";
 import { rateLimit } from "@/lib/rate-limit";
 import { getTursoClient, tursoConfigured } from "@/lib/turso";
 import { claimScan } from "@/lib/site-scan/claim";
+import { followUpScanClaim } from "@/lib/site-scan/report-email";
+import { getServiceSupabase } from "@/lib/supabase-server";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -37,5 +42,12 @@ export async function POST(req: Request, ctx: { params: Promise<{ id: string }> 
     const status = result.error === "scan_not_found" || result.error === "lead_not_found" ? 404 : result.error === "audit_not_opened" ? 409 : 403;
     return json(status, { ok: false, error: result.error });
   }
+  // The visitor's answer does not wait on the email or the alert; both are idempotent per scan.
+  const headers = new Headers(req.headers);
+  after(() =>
+    followUpScanClaim({ db: getServiceSupabase(), tenantId: AI_AUDIT_TENANT_ID, headers, claim: result })
+      .then((r) => console.info("[site-scan.claim] follow-up", { scanId: id, email: r.email.status, alert: r.alert }))
+      .catch((err) => console.error("[site-scan.claim] follow-up threw", err instanceof Error ? err.message : String(err))),
+  );
   return json(200, { ok: true, engagement_id: result.engagementId, already_claimed: result.alreadyClaimed });
 }

@@ -74,6 +74,11 @@ async function main() {
     assert.ok(a.ok, JSON.stringify(a));
     engagementA = a.engagementId;
     assert.equal(a.alreadyClaimed, false);
+    // What the follow-up (the report email, CC's alert) needs, from the claim itself.
+    assert.equal(a.leadId, LEAD_A);
+    assert.equal(a.formSlug, "ai-audit", "the front door the token came from");
+    assert.deepEqual(a.scan, { id: row.id, domain: "scan-fixture.test", score: null });
+    assert.deepEqual(a.contact, { name: "Test Owner", email: `${LEAD_A}@fixture.test`, company: "[TEST] Scan Fixture Co" });
     const scan = (await getScan(db, OASIS, row.id))!;
     assert.equal(scan.leadRecordId, LEAD_A);
     assert.equal(scan.engagementId, engagementA);
@@ -116,6 +121,7 @@ async function main() {
     await seedLead(db, "lead-scan-offer", "qualified");
     const viaScan = await claim("lead-scan-offer", { form: "form-free-scan" });
     assert.ok(viaScan.ok, JSON.stringify(viaScan));
+    assert.equal(viaScan.formSlug, "free-scan", "a claim through the scan's own form says so (its alert is the scan's)");
     assert.equal(await attachments(viaScan.engagementId), 1, "a free-scan claim opens the audit with the scan attached");
     assert.deepEqual(await claim(LEAD_A, { form: START_FORM }), { ok: false, error: "wrong_form" }, "the workspace's other forms still cannot claim");
   });
