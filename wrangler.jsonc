@@ -22,7 +22,7 @@
     { "binding": "SEO_MEASURE", "service": "oasis-seo-measure" }
   ],
   "send_email": [
-    { "name": "EMAIL", "allowed_sender_addresses": ["support@oasisai.work"] }
+    { "name": "EMAIL", "allowed_sender_addresses": ["support@oasisai.work", "conaugh@oasisai.work"] }
   ],
   "queues": {
     "producers": [

@@ -267,8 +267,8 @@ async function main() {
   const wrangler = readFileSync(resolve(process.cwd(), "wrangler.jsonc"), "utf8");
   assert.match(
     wrangler,
-    /"send_email":\s*\[\s*\{\s*"name":\s*"EMAIL",\s*"allowed_sender_addresses":\s*\["support@oasisai\.work"\]\s*\}\s*\]/,
-    "the EMAIL binding exists and accepts support@oasisai.work as its only sender",
+    /"send_email":\s*\[\s*\{\s*"name":\s*"EMAIL",\s*"allowed_sender_addresses":\s*\["support@oasisai\.work",\s*"conaugh@oasisai\.work"\]\s*\}\s*\]/,
+    "the EMAIL binding exists and accepts exactly support@oasisai.work and conaugh@oasisai.work as senders",
   );
 
   const route = readFileSync(

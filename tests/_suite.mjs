@@ -90,6 +90,10 @@ const TESTS = [
     "tests/turso-session-version.test.ts",
     "tests/auth-oauth-continuation.test.ts",
   "tests/auth-email-sender.test.ts",
+  // Cloudflare Email Sending, the one send every machine-written email shares
+  // (lib/email/cloudflare-mail.ts): the From allow-list is wrangler.jsonc's,
+  // header injection is refused, headers it would refuse are dropped.
+  "tests/cloudflare-mail.test.ts",
   "tests/middleware-prefix.test.ts",
   "tests/pipeline-inline-stage.test.ts",
   "tests/onboarding-gate.test.ts",
