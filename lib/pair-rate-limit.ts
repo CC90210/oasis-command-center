@@ -218,6 +218,8 @@ export type CappedSlot = {
    * stays counted until the window passes.
    */
   release: () => Promise<void>;
+  /** True when the limiter could not count and the caller asked it to fail closed. */
+  failedClosed?: boolean;
 };
 
 /** What a place that was never recorded gives back: nothing. */
@@ -243,15 +245,22 @@ const noRelease = async (): Promise<void> => undefined;
  * and counted for good, a team setting up an eleventh computer in a minute
  * behind one address was refused (review of #715). An attempt that is not
  * released keeps its place, so a flood of guesses still fills the window.
+ *
+ * `failClosed`: a caller for whom an uncounted attempt is worse than a refused
+ * one (an automatic email to an address a stranger typed) gets `allowed: false,
+ * failedClosed: true` when the limiter cannot count. Every other caller keeps
+ * the fail-open behaviour above.
  */
 export async function claimCappedSlot(
   rateKey: string,
   ip: string | null,
   windowSeconds: number,
   cap: number,
+  opts: { failClosed?: boolean } = {},
 ): Promise<CappedSlot> {
   if (!rateKey) return { allowed: true, release: noRelease };
   let release = noRelease;
+  const uncounted = (): CappedSlot => (opts.failClosed ? { allowed: false, release, failedClosed: true } : { allowed: true, release });
   try {
     const db = getServiceSupabase();
     const mine = await db
@@ -260,8 +269,8 @@ export async function claimCappedSlot(
       .select("id")
       .single();
     if (mine.error || !mine.data) {
-      console.error("[pair-rate-limit] could not record an attempt; allowing it", { rateKey, error: mine.error?.message });
-      return { allowed: true, release };
+      console.error(`[pair-rate-limit] could not record an attempt; ${opts.failClosed ? "refusing" : "allowing"} it`, { rateKey, error: mine.error?.message });
+      return uncounted();
     }
     const myId = Number((mine.data as { id: unknown }).id);
     release = async () => {
@@ -283,12 +292,12 @@ export async function claimCappedSlot(
       .gte("attempted_at", since)
       .lte("id", myId);
     if (r.error) {
-      console.error("[pair-rate-limit] could not count attempts; allowing this one", { rateKey, error: r.error.message });
-      return { allowed: true, release };
+      console.error(`[pair-rate-limit] could not count attempts; ${opts.failClosed ? "refusing" : "allowing"} this one`, { rateKey, error: r.error.message });
+      return uncounted();
     }
     return { allowed: (r.count ?? 0) <= cap, release };
   } catch (err) {
-    console.error("[pair-rate-limit] limiter failed; allowing this attempt", { rateKey, error: err instanceof Error ? err.message : String(err) });
-    return { allowed: true, release };
+    console.error(`[pair-rate-limit] limiter failed; ${opts.failClosed ? "refusing" : "allowing"} this attempt`, { rateKey, error: err instanceof Error ? err.message : String(err) });
+    return uncounted();
   }
 }

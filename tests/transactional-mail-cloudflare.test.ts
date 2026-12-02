@@ -172,6 +172,25 @@ async function main() {
     assert.deepEqual(again.r, { sent: false, reason: "already_sent" }, "a welcome that may have gone blocks a second one");
   });
 
+  await check("welcome: a Gmail error that may have come after DATA blocks a retry; a refusal before it does not", async () => {
+    process.env.GMAIL_USER = "conaugh@oasisai.work";
+    process.env.GMAIL_APP_PASSWORD = "offline test credential";
+    try {
+      const dropped = { async sendMail(): Promise<unknown> { throw new Error("socket closed while waiting for the reply to DATA"); } };
+      const lost = await quiet(() => deliver({ binding: fakeBinding("refuse").binding, transport: dropped }));
+      assert.equal(lost.r.sent, false);
+      assert.equal((await outcomeRow(lost.leadId))[0].meta.status, "delivery_unknown");
+      const retry = await deliver({ binding: fakeBinding().binding }, { lead: lost.leadId, to: `friend${n - 1}@example.test` });
+      assert.deepEqual(retry.r, { sent: false, reason: "already_sent" }, "it may have gone: never sent twice");
+      const refusedAuth = { async sendMail(): Promise<unknown> { throw Object.assign(new Error("535 5.7.8 Username and Password not accepted"), { code: "EAUTH", responseCode: 535 }); } };
+      const auth = await quiet(() => deliver({ binding: fakeBinding("refuse").binding, transport: refusedAuth }));
+      assert.equal((await outcomeRow(auth.leadId))[0].meta.status, "failed");
+    } finally {
+      delete process.env.GMAIL_USER;
+      delete process.env.GMAIL_APP_PASSWORD;
+    }
+  });
+
   await check("welcome: a failure's row records why, and does not stop a later attempt from sending", async () => {
     const failed = await quiet(() => deliver({ binding: fakeBinding("refuse").binding }));
     assert.equal(failed.r.sent, false);
@@ -299,6 +318,31 @@ async function main() {
     );
     assert.deepEqual(r, { status: "skipped", reason: "opted_out" });
     assert.equal(cf.sent.length, 0);
+  });
+
+  await check("auto-reply: an email field the builder renamed (work_email) is found by its type", async () => {
+    const cf = fakeBinding();
+    const r = await autoReply.maybeSendFormAutoReply(
+      { db, form, leadId: "lead-renamed", answers: { name: "Dana", work_email: "dana@work.test" }, fields: [{ name: "name", type: "text" }, { name: "work_email", type: "email" }] },
+      { binding: cf.binding, slot: fakeSlots() },
+    );
+    assert.equal(r.status, "sent");
+    assert.equal((cf.sent[0] as { to: string }).to, "dana@work.test");
+  });
+
+  await check("auto-reply: a daily allowance that cannot be counted sends nothing (fail closed), and says so", async () => {
+    const cf = fakeBinding();
+    const uncounted = async () => ({ allowed: false, failedClosed: true, release: async () => {} });
+    const r = await quiet(() => autoReply.maybeSendFormAutoReply({ db, form, leadId: "lead-uncounted", answers: { email: "uncounted@acme.test" } }, { binding: cf.binding, slot: uncounted }));
+    assert.deepEqual(r, { status: "failed", reason: "throttle_unavailable" });
+    assert.equal(cf.sent.length, 0);
+    // The real limiter, with no pair_attempts table to count in: fail closed when asked, open otherwise.
+    const { claimCappedSlot } = await import("../lib/pair-rate-limit");
+    const closed = await quiet(() => claimCappedSlot("auto-reply:probe", null, 60, 1, { failClosed: true }));
+    assert.equal(closed.allowed, false);
+    assert.equal(closed.failedClosed, true);
+    const open = await quiet(() => claimCappedSlot("auto-reply:probe", null, 60, 1));
+    assert.equal(open.allowed, true, "every other caller keeps the limiter's fail-open behaviour");
   });
 
   await check("auto-reply: a line break in the form's name never reaches a header", () => {

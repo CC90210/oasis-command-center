@@ -2496,6 +2496,7 @@ async function handleSubmit(req: NextRequest, body: SubmitBody) {
         form: { id: form.id, tenant_id: form.tenant_id, slug: form.slug, name: form.name || null },
         leadId: link.lead_id,
         answers: replyAnswers,
+        fields: steps.flatMap((s) => s.fields),
       })
         .then((r) => {
           if (r.status !== "off") console.info("[forms.submit.auto_reply]", { form_id: form.id, lead_id: link.lead_id, status: r.status });

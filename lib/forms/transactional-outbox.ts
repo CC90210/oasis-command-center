@@ -182,10 +182,14 @@ export async function sendQueuedConfirmationNow(
     { binding, label: "ai-audit-confirmation" },
   );
   if (sent.ok) {
+    // A receipt that cannot be written is said on the row itself: the email went,
+    // and nothing scans a sent row to write one later.
+    let receiptError: string | null = null;
     try {
       await store.recordReceipt(claimed, { at, via: "cloudflare_email", messageId: sent.messageId, fromAddress: OASIS_FOUNDER_MAILBOX });
     } catch (error) {
-      console.error("[transactional-outbox] receipt not recorded", { id: row.id, error: error instanceof Error ? error.message.slice(0, 200) : String(error) });
+      receiptError = error instanceof Error ? error.message.slice(0, 200) : String(error);
+      console.error("[transactional-outbox] receipt not recorded", { id: row.id, error: receiptError });
     }
     await transition(
       {
@@ -195,6 +199,7 @@ export async function sendQueuedConfirmationNow(
         from_address: OASIS_FOUNDER_MAILBOX,
         attempts,
         last_attempt_at: at,
+        ...(receiptError ? { receipt_error: receiptError } : {}),
       },
       at,
     );

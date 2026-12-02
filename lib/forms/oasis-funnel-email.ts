@@ -28,6 +28,7 @@ import {
   sendWithCloudflare,
   type CloudflareEmailBinding,
 } from "@/lib/email/cloudflare-mail";
+import { smtpFailureReason } from "@/lib/integrations/email-delivery-safety";
 import type { SupabaseClient } from "@supabase/supabase-js";
 
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
@@ -260,13 +261,16 @@ export async function deliverWelcomeEmail(
   // that re-submits is not re-emailed. Scoped BY SOURCE so an ai-audit
   // confirmation and a funnel welcome do not suppress each other. Only an email
   // that went (or may have gone) blocks: a failure's outcome row records why it
-  // did not, and a later attempt may still send it.
+  // did not, and a later attempt may still send it. Newest first: nothing is
+  // written after a blocking row (every later attempt stops here), so the
+  // newest rows always include it, however many failures came before.
   const prior = await db
     .from("lead_interactions")
     .select("id, type, metadata")
     .eq("tenant_id", tenantId)
     .eq("lead_id", leadId)
     .eq("agent_source", source)
+    .order("created_at", { ascending: false })
     .limit(50);
   if (prior.error) {
     // FAIL CLOSED: an unreadable idempotency state must not authorise a
@@ -358,6 +362,9 @@ export async function deliverWelcomeEmail(
         status = "sent";
         sentVia = "gmail_smtp";
       } catch (e) {
+        // A refusal before DATA proves nothing left; a dropped connection after
+        // it may have delivered, and must block a retry (smtpFailureReason).
+        if (smtpFailureReason(e) === "delivery_unknown") status = "delivery_unknown";
         reason = `${refused}${e instanceof Error ? e.message.split("\n")[0].slice(0, 200) : "send_failed"}`;
       }
     }

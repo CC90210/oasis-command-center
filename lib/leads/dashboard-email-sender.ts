@@ -563,7 +563,9 @@ export async function runDashboardEmailSender(args: {
       // The canonical receipt first, as send_gateway wrote one for every row the
       // retired PC consumer sent: rows this drain sent had none (the 2026-11-10
       // confirmation). If the status write below then fails, the next pass finds
-      // the receipt and reconciles instead of parking the row as ambiguous.
+      // the receipt and reconciles instead of parking the row as ambiguous. A
+      // receipt that cannot be written is said on the row: nothing rescans a sent row.
+      let receiptError: string | null = null;
       if (args.store.recordReceipt && dashboardEmailLane(claimedRow) === "ai_audit_transactional") {
         try {
           await args.store.recordReceipt(claimedRow, {
@@ -573,10 +575,8 @@ export async function runDashboardEmailSender(args: {
             fromAddress: result.from_address,
           });
         } catch (error) {
-          console.error("[dashboard-email-sender] receipt not recorded", {
-            id: claimedRow.id,
-            error: error instanceof Error ? error.message.slice(0, 200) : String(error),
-          });
+          receiptError = error instanceof Error ? error.message.slice(0, 200) : String(error);
+          console.error("[dashboard-email-sender] receipt not recorded", { id: claimedRow.id, error: receiptError });
         }
       }
       const changed = await args.store.compareAndSet(
@@ -587,6 +587,7 @@ export async function runDashboardEmailSender(args: {
             ...sentMetadata(claimedRow, at, null, result),
             attempts,
             last_attempt_at: at,
+            ...(receiptError ? { receipt_error: receiptError } : {}),
           },
           sentAt: at,
         },

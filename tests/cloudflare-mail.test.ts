@@ -103,6 +103,7 @@ async function main() {
     assert.deepEqual(out, { ok: false, code: "E_RECIPIENT_SUPPRESSED" });
     assert.equal(provesNotSent("E_RECIPIENT_SUPPRESSED"), true);
     assert.equal(provesNotSent("E_DAILY_LIMIT_EXCEEDED"), true);
+    assert.equal(provesNotSent("E_INTERNAL_SERVER_ERROR"), false, "a failure inside Cloudflare does not prove the message was refused");
   }));
 
   await check("a receipt with no message id is not sent, and may have gone: never resent", quiet(async () => {

@@ -274,6 +274,22 @@ async function main() {
     }
   });
 
+  await check("a receipt that cannot be written is said on the sent row", async () => {
+    const { result } = await submit({ binding: null, optOut: clear });
+    const id = result.email.interactionId!;
+    await raw.execute("DROP INDEX ux_lead_interactions_provider_msg");
+    try {
+      const r = await quiet(() => outbox.sendQueuedConfirmationNow(db, { tenantId: OASIS, interactionId: id }, { binding: fakeBinding().binding, optOut: clear }));
+      assert.equal(r.status, "sent");
+      const { meta } = await queueRow(id);
+      assert.equal(meta.status, "sent");
+      assert.match(String(meta.receipt_error), /\S/, "the missing receipt is visible on the row");
+      assert.equal((await receipts(id)).length, 0);
+    } finally {
+      await raw.execute("CREATE UNIQUE INDEX ux_lead_interactions_provider_msg ON lead_interactions (provider, provider_message_id)");
+    }
+  });
+
   await check("a drawer row's send writes no transactional receipt", async () => {
     const row = {
       id: "drawer-row-1", tenant_id: OASIS, lead_id: "lead-d", type: "email_queued", channel: "email", direction: "outbound",

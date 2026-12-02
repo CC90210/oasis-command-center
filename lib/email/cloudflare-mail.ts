@@ -84,13 +84,18 @@ export type CloudflareMailDeps = {
 /** Refusals this module makes before any call: nothing reached Cloudflare. */
 export const LOCAL_REFUSALS = ["not_bound", "sender_not_allowed", "invalid_address", "header_break", "empty_body"] as const;
 
-/** A send that may have left after all: never hand it to a second transport. */
-const MAYBE_SENT = new Set(["no_message_id", "send_error"]);
+/**
+ * A send that may have left after all: never hand it to a second transport.
+ * E_INTERNAL_SERVER_ERROR is one: Cloudflare documents it only as a temporary
+ * failure on its side, never as a refusal before the message was accepted.
+ */
+const MAYBE_SENT = new Set(["no_message_id", "send_error", "E_INTERNAL_SERVER_ERROR"]);
 
 /**
  * True when a failed send provably never left, so another transport may carry
  * the message: a refusal before the call, or a coded refusal from Email Sending.
- * False for a send that threw without a code or came back without a message id.
+ * False for a send that threw without a code, came back without a message id,
+ * or failed inside Cloudflare (E_INTERNAL_SERVER_ERROR).
  */
 export function provesNotSent(code: string): boolean {
   return !MAYBE_SENT.has(code);

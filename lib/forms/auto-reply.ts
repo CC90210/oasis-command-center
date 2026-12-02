@@ -25,6 +25,7 @@ import { AI_AUDIT_SLUG, AI_AUDIT_TENANT_ID } from "@/lib/forms/oasis-ai-audit-se
 import { OASIS_FUNNEL_SLUG, OASIS_FUNNEL_TENANT_ID } from "@/lib/forms/oasis-funnel-seed";
 import { SUPPORT_FORM_SLUG, SUPPORT_FORM_TENANT_ID } from "@/lib/delivery/support-form";
 import { SCAN_OFFER_SLUG } from "@/lib/site-scan/offer";
+import { LEAD_EMAIL_KEYS, typedContact } from "@/lib/forms/contact-gate";
 import { autoReplyKey, sendPublicAutoReply, type AutoReplyDeps, type AutoReplyResult } from "@/lib/email/auto-reply";
 
 export const FORM_AUTO_REPLY_SOURCE = "form_auto_reply";
@@ -100,6 +101,8 @@ export async function maybeSendFormAutoReply(
     form: { id: string; tenant_id: string; slug: string; name: string | null };
     leadId: string;
     answers: Record<string, unknown>;
+    /** The form's own fields: an email field the builder renamed (work_email) is still found by its type. */
+    fields?: ReadonlyArray<{ name: string; type: string }>;
   },
   deps: AutoReplyDeps = {},
 ): Promise<FormAutoReplyOutcome> {
@@ -115,13 +118,15 @@ export async function maybeSendFormAutoReply(
     }
     return "";
   };
+  // By type first, as the contact gate reads it (lib/forms/contact-gate.ts typedContact), then the standard names.
+  const to = typedContact(input.fields ?? [], input.answers).email || pick(...LEAD_EMAIL_KEYS, "business_email");
   const mail = composeFormAutoReply({ formName: form.name || form.slug, nextSteps: config.nextSteps });
   return sendPublicAutoReply(
     {
       db,
       tenantId: form.tenant_id,
       leadId: input.leadId,
-      to: pick("email", "business_email", "contact_email"),
+      to,
       key: autoReplyKey("form-auto-reply:v1", form.tenant_id, form.id, input.leadId),
       source: FORM_AUTO_REPLY_SOURCE,
       subject: mail.subject,

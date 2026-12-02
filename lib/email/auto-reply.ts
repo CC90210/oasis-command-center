@@ -13,7 +13,8 @@
  *   3. AT MOST ONE A DAY PER ADDRESS, counted in the database (pair_attempts,
  *      lib/pair-rate-limit.ts claimCappedSlot, which every isolate shares; the
  *      in-memory rateLimit would not), so a stranger cannot use OASIS's public
- *      forms to mail someone else over and over;
+ *      forms to mail someone else over and over. Fail closed: when it cannot
+ *      count, nothing is sent and the row says so;
  *   4. the opt-out lists, as support mail reads them (oasisOptOutGate: the
  *      workspace's, the global ones and OASIS's own, fail closed);
  *   5. Cloudflare Email Sending as "OASIS AI" <support@oasisai.work>, replies to
@@ -166,11 +167,12 @@ export async function sendPublicAutoReply(input: AutoReplyInput, deps: AutoReply
     return r;
   };
 
-  // 3. The daily allowance for this address.
-  const slot = await (deps.slot ?? ((k, w, c) => claimCappedSlot(k, null, w, c)))(autoReplySlotKey(to), AUTO_REPLY_WINDOW_SECONDS, 1);
+  // 3. The daily allowance for this address. Fail CLOSED: an allowance that
+  // cannot be counted is not a reason to let a stranger's address be mailed.
+  const slot = await (deps.slot ?? ((k, w, c) => claimCappedSlot(k, null, w, c, { failClosed: true })))(autoReplySlotKey(to), AUTO_REPLY_WINDOW_SECONDS, 1);
   if (!slot.allowed) {
     await slot.release();
-    return finish({ status: "skipped", reason: "throttled" });
+    return finish(slot.failedClosed ? { status: "failed", reason: "throttle_unavailable" } : { status: "skipped", reason: "throttled" });
   }
 
   // 4. The opt-out lists, fail closed: the workspace's own, the global ones, and
