@@ -363,6 +363,21 @@ export async function sendOasisSharedGmail(args: OasisSharedSendArgs): Promise<O
   // (isInternalTeamAlert). Everything else, the desk's acknowledgement
   // included, is checked below exactly as before.
   if (isOwnTicketReply(args) || isInternalTeamAlert(args)) return sendAfterOptOutGate(args);
+  const refused = await oasisOptOutGate(args);
+  if (refused) return { ok: false, provider: "oasis_shared_gmail", ...refused };
+  return sendAfterOptOutGate(args);
+}
+
+/**
+ * The opt-out gate, on its own: null when the address may be written to, else
+ * why not ("suppressed", or "suppression_error" for a lookup that failed).
+ * Exported so the same mail sent another way first (the support desk's
+ * acknowledgement through Cloudflare Email Sending, lib/delivery/notify.ts)
+ * reads the same lists the same way before anything leaves.
+ */
+export async function oasisOptOutGate(
+  args: Pick<OasisSharedSendArgs, "tenantId" | "to" | "purpose">,
+): Promise<{ reason: "suppressed" | "suppression_error"; error: string } | null> {
   // OPT-OUT GATE FIRST, before any credential work or send. Fail closed: a
   // suppression lookup that errors must not be read as "not suppressed".
   // checkEmailSuppressed CATCHES ITS OWN ERRORS and returns
@@ -389,29 +404,23 @@ export async function sendOasisSharedGmail(args: OasisSharedSendArgs): Promise<O
     // Belt and braces: it does not throw today, but a future rewrite that does
     // must not silently become a fail-open.
     return {
-      ok: false,
-      provider: "oasis_shared_gmail",
       reason: "suppression_error",
       error: e instanceof Error ? e.message.slice(0, 200) : "suppression_check_failed",
     };
   }
   if (supp.checkFailed) {
     return {
-      ok: false,
-      provider: "oasis_shared_gmail",
       reason: "suppression_error",
       error: "suppression lookup failed; refusing to send rather than assume consent",
     };
   }
   if (supp.suppressed) {
     return {
-      ok: false,
-      provider: "oasis_shared_gmail",
       reason: "suppressed",
       error: "recipient in email_suppressions",
     };
   }
-  return sendAfterOptOutGate(args);
+  return null;
 }
 
 /** Everything after the opt-out gate: the credential, the brand guard, the message, the send. */

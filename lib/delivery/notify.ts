@@ -12,6 +12,11 @@
  *             go to support@, which is where "reply to this email" in
  *             messages.ts leads. It carries the suppression check, the brand
  *             guard and the support footer; this module adds none of its own.
+ *   Acks      the client's acknowledgement (a form ticket's and an email
+ *             ticket's) goes through Cloudflare Email Sending first, as
+ *             "OASIS AI Support" <support@oasisai.work>, with the same words,
+ *             footer, opt-out check and threading; the Gmail path above is
+ *             its fallback (sendSupportAckEmail, 2026-12-01).
  *
  * EXACTLY ONCE. Each notification is claimed on the ticket row before it is
  * sent (store.claimNotification) and its outcome recorded after. A retry, a
@@ -37,9 +42,18 @@ import "server-only";
 import { after } from "next/server";
 import type { Client } from "@libsql/client";
 import { sendTelegram } from "@/lib/notify/telegram";
-import { sendOasisSharedGmail, type OwnTicketReply } from "@/lib/integrations/oasis-shared-gmail-send";
+import {
+  composeOasisMessage,
+  oasisOptOutGate,
+  sendOasisSharedGmail,
+  type OasisSharedSendArgs,
+  type OasisSharedSendResult,
+  type OwnTicketReply,
+} from "@/lib/integrations/oasis-shared-gmail-send";
 import { isDryRun } from "@/lib/integrations/send-mode";
-import { supportInboxForDesk } from "@/lib/email/support-mailbox";
+import { OASIS_SUPPORT_FROM_NAME, supportInboxForDesk } from "@/lib/email/support-mailbox";
+import { provesNotSent, sendWithCloudflare, type CloudflareEmailBinding } from "@/lib/email/cloudflare-mail";
+import { OASIS_SUPPORT_EMAIL } from "@/lib/legal/constants";
 import { OASIS_PIPELINE_ASSIGNMENT_EMAILS } from "@/lib/team";
 import { publicAppBaseUrl } from "@/lib/api-helpers";
 import { DELIVERY_TENANT_ID } from "@/lib/delivery/rules";
@@ -63,7 +77,8 @@ import {
 } from "@/lib/delivery/messages";
 import { deskMessageId, loadAckFacts, loadTicketThread, recordAckOutcome, recordOutboundMessage } from "@/lib/delivery/email-thread";
 
-export type SendResult = { ok: boolean; reason?: string };
+/** messageId: the Message-ID the email carried, when its transport chose it (Cloudflare does). */
+export type SendResult = { ok: boolean; reason?: string; messageId?: string | null };
 
 /** One desk email. The threading fields and ownTicketReply reach the shared sender unchanged. */
 export type DeskEmail = {
@@ -83,6 +98,12 @@ export type DeskEmail = {
 export type NotifyDeps = {
   telegram: (text: string) => Promise<SendResult>;
   email: (m: DeskEmail) => Promise<SendResult>;
+  /**
+   * The client's acknowledgement (form and email tickets). Absent = `email`.
+   * The real one is sendSupportAckEmail: Cloudflare Email Sending first, the
+   * Gmail path as its fallback.
+   */
+  ackEmail?: (m: DeskEmail) => Promise<SendResult>;
   founderEmails: readonly string[];
   appOrigin: string;
   /**
@@ -115,6 +136,7 @@ export function defaultNotifyDeps(): NotifyDeps {
       });
       return r.ok ? { ok: true } : { ok: false, reason: `${r.reason}: ${r.error}` };
     },
+    ackEmail: (m) => sendSupportAckEmail(m),
     founderEmails: OASIS_PIPELINE_ASSIGNMENT_EMAILS,
     appOrigin: publicAppBaseUrl(),
     isDryRun,
@@ -123,6 +145,89 @@ export function defaultNotifyDeps(): NotifyDeps {
       await publishAgentEvent({ ...e, publisher: "dept:client_success" });
     },
   };
+}
+
+/** What sendSupportAckEmail calls; tests replace each, the real ones are used otherwise. */
+export type SupportAckDeps = {
+  /** The Worker's EMAIL binding, or null for "not bound"; looked up when absent. */
+  binding?: CloudflareEmailBinding | null;
+  gmail?: (args: OasisSharedSendArgs) => Promise<OasisSharedSendResult>;
+  optOut?: typeof oasisOptOutGate;
+};
+
+/**
+ * THE CLIENT'S ACKNOWLEDGEMENT, CLOUDFLARE FIRST (2026-12-01). The support
+ * desk's instant reply used to leave only through Gmail SMTP from the Worker,
+ * which has failed silently before. It now goes through Cloudflare Email
+ * Sending as "OASIS AI Support" <support@oasisai.work>, the same message the
+ * Gmail path would send (composeOasisMessage: the words, the support footer
+ * with the recipient's opt-out link, the one-click List-Unsubscribe, the
+ * Auto-Submitted mark and the In-Reply-To / References threading; all five
+ * are headers Email Sending accepts). Only the Message-ID differs: Cloudflare
+ * sets its own and refuses ours, so the one it returns is the one recorded for
+ * threading (recordDeskSend).
+ *
+ * The opt-out lists are read first, as the Gmail path reads them (fail closed).
+ * The Gmail path carries the acknowledgement only when Cloudflare's refusal
+ * proves it never left (provesNotSent); a send that may have gone is reported
+ * as failed and never sent twice.
+ */
+export async function sendSupportAckEmail(m: DeskEmail, deps: SupportAckDeps = {}): Promise<SendResult> {
+  const viaGmail = async (): Promise<SendResult> => {
+    const r = await (deps.gmail ?? sendOasisSharedGmail)({
+      tenantId: DELIVERY_TENANT_ID,
+      to: m.to,
+      cc: m.cc ?? null,
+      subject: m.subject,
+      body: m.body,
+      idempotencyKey: m.idempotencyKey,
+      purpose: "support",
+      inReplyTo: m.inReplyTo ?? null,
+      references: m.references ?? null,
+      autoSubmitted: m.autoSubmitted ?? null,
+    });
+    return r.ok ? { ok: true } : { ok: false, reason: `${r.reason}: ${r.error}` };
+  };
+  // A copy line is not something this binding send carries: that mail keeps the Gmail path.
+  if (m.cc?.length) return viaGmail();
+
+  const refused = await (deps.optOut ?? oasisOptOutGate)({ tenantId: DELIVERY_TENANT_ID, to: m.to, purpose: "support" });
+  if (refused) return { ok: false, reason: `${refused.reason}: ${refused.error}` };
+
+  const composed = composeOasisMessage({
+    to: m.to,
+    subject: m.subject,
+    body: m.body,
+    fromAddress: OASIS_SUPPORT_EMAIL,
+    idempotencyKey: m.idempotencyKey,
+    purpose: "support",
+    inReplyTo: m.inReplyTo ?? null,
+    references: m.references ?? null,
+    autoSubmitted: m.autoSubmitted ?? null,
+  });
+  const sent = await sendWithCloudflare(
+    {
+      from: { email: OASIS_SUPPORT_EMAIL, name: OASIS_SUPPORT_FROM_NAME },
+      to: m.to,
+      replyTo: composed.replyTo ?? OASIS_SUPPORT_EMAIL,
+      subject: composed.subject,
+      text: composed.text,
+      headers: {
+        ...composed.headers,
+        ...(composed.inReplyTo ? { "In-Reply-To": composed.inReplyTo } : {}),
+        ...(composed.references?.length ? { References: composed.references.join(" ") } : {}),
+      },
+    },
+    { ...("binding" in deps ? { binding: deps.binding ?? null } : {}), label: "support-ack" },
+  );
+  if (sent.ok) return { ok: true, messageId: sent.messageId };
+  if (!provesNotSent(sent.code)) {
+    // It may have gone: a second copy through Gmail is how one acknowledgement becomes two.
+    return { ok: false, reason: `delivery_unknown: Cloudflare ${sent.code}, not resent through Gmail` };
+  }
+  const g = await viaGmail();
+  if (g.ok || sent.code === "not_bound") return g;
+  return { ok: false, reason: `${g.reason} (Cloudflare refused it first: ${sent.code})` };
 }
 
 /**
@@ -232,14 +337,24 @@ export async function acknowledgeClient(
   }
   const mail = clientAckEmail(ticket);
   const key = `support-ack:${ticketId}`;
+  // Cloudflare first, Gmail as its fallback (sendSupportAckEmail). Marked as an
+  // automatic reply, so a client's out-of-office never answers it.
   const r = await settle(
-    deps.email({ to: ticket.client_email, subject: mail.subject, body: withSupportLink(mail.body, deps), idempotencyKey: key }),
+    (deps.ackEmail ?? deps.email)({
+      to: ticket.client_email,
+      subject: mail.subject,
+      body: withSupportLink(mail.body, deps),
+      idempotencyKey: key,
+      autoSubmitted: "auto-replied",
+    }),
   );
   const status = outcome("email", r);
   if (!r.ok) console.error("[delivery.notify.client_ack]", { ticket: ticket.ticket_number, status });
   await recordNotification(db, tenantId, ticketId, "client_ack_at", status);
   // Recorded, so a client's reply to it threads back onto this ticket.
-  if (r.ok) await recordDeskSend(db, tenantId, ticket, { origin: "ack", commentId: null, key, to: ticket.client_email, subject: mail.subject, now });
+  if (r.ok) {
+    await recordDeskSend(db, tenantId, ticket, { origin: "ack", commentId: null, key, to: ticket.client_email, subject: mail.subject, now, messageId: r.messageId });
+  }
   return status;
 }
 
@@ -305,8 +420,10 @@ async function acknowledgeEmailTicket(
   const mail = clientEmailAckEmail(ticket, facts.subject);
   const key = `support-ack:${ticket.id}`;
   const references = [...facts.references, ...(facts.messageId ? [facts.messageId] : [])];
+  // Cloudflare first, Gmail as its fallback (sendSupportAckEmail); the threading
+  // and Auto-Submitted headers are ones Email Sending accepts.
   const r = await settle(
-    deps.email({
+    (deps.ackEmail ?? deps.email)({
       to,
       subject: mail.subject,
       body: withSupportLink(mail.body, deps),
@@ -326,6 +443,7 @@ async function acknowledgeEmailTicket(
       now,
       inReplyTo: facts.messageId,
       references,
+      messageId: r.messageId,
     });
     return finish("email: sent", "sent", now.toISOString());
   }
@@ -352,6 +470,8 @@ async function recordDeskSend(
     now: Date;
     inReplyTo?: string | null;
     references?: readonly string[];
+    /** The Message-ID the email carried, when its transport chose it (Cloudflare). */
+    messageId?: string | null;
   },
 ): Promise<void> {
   const mailbox = supportInboxForDesk(tenantId);
@@ -369,6 +489,7 @@ async function recordDeskSend(
       inReplyTo: m.inReplyTo ?? null,
       references: m.references ?? [],
       at: m.now.toISOString(),
+      messageId: m.messageId ?? null,
     });
   } catch (err) {
     // The email went; only its threading record failed. The client's reply

@@ -463,6 +463,9 @@ const TESTS = [
   "tests/support-inbox-rules.test.ts",
   // Two requests for one message or one draft, released together: one state.
   "tests/support-inbox-races.test.ts",
+  // The instant acknowledgement goes through Cloudflare Email Sending first, the
+  // Gmail path as its fallback, and the Message-ID Cloudflare gave it threads.
+  "tests/support-ack-cloudflare.test.ts",
   // Skills Training: the store, the machine-keyed check-in routes a PC calls,
   // and the founder-only admin routes. Registered here because package.json
   // and ci.yml were leased by another build track when this landed.
