@@ -26,4 +26,27 @@ assert.match(route, /function isFundingTenant\(tenantSlug: string\): boolean \{\
 // The copy it would send is a funding application's: proof the gate is the right one.
 assert.match(readFileSync("lib/forms/resume-link.ts", "utf8"), /bank statements, ID, voided check/);
 
-console.log("resume-email-funding-only: ok");
+// Nothing ever drained a form_intake_resume row, and the only funding workspace
+// (SunBiz) is retired: a resume email for a retired workspace writes nothing at
+// all, not even the queued row that would sit for ever (2026-12-01).
+async function retiredWritesNothing() {
+  const { maybeQueueResumeEmail } = await import("../lib/forms/maybe-queue-resume");
+  const { SUNBIZ_RETIRED_TENANT_ID } = await import("../lib/tenant/retired");
+  const touched: string[] = [];
+  const db = new Proxy({}, { get: (_t, prop) => (...args: unknown[]) => { touched.push(`${String(prop)}(${JSON.stringify(args[0])})`); throw new Error("no database call expected"); } });
+  await maybeQueueResumeEmail({
+    db: db as never,
+    step_index: 0,
+    form: { id: "form-1", tenant_id: SUNBIZ_RETIRED_TENANT_ID, slug: "interest" },
+    link: { tenant: "sun", lead_id: "lead-1", form_id: "form-1" },
+    payload: { email: "merchant@example.com" },
+  });
+  assert.deepEqual(touched, [], "a retired workspace's resume email reads and writes nothing");
+}
+
+retiredWritesNothing()
+  .then(() => console.log("resume-email-funding-only: ok"))
+  .catch((err) => {
+    console.error(err);
+    process.exit(1);
+  });

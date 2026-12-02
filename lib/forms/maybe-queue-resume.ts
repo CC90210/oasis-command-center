@@ -14,6 +14,7 @@
 import "server-only";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { queueResumeEmail } from "@/lib/forms/resume-link";
+import { isRetiredTenant } from "@/lib/tenant/retired";
 
 export type MaybeQueueResumeInput = {
   db: SupabaseClient;
@@ -39,6 +40,14 @@ export async function maybeQueueResumeEmail(
   input: MaybeQueueResumeInput,
 ): Promise<void> {
   if (input.step_index !== 0) return;
+  // NOTHING DRAINS THESE ROWS (2026-12-01). A form_intake_resume row waits for a
+  // sender that never existed: no consumer ever selected that agent_source (the
+  // PC dashboard consumer and today's cloud drain take dashboard_drawer and the
+  // AI-audit outbox only; next-steps-email.ts recorded 5 of 5 stuck on
+  // 2026-06-17). Since #660 only a funding workspace queues one, and the only
+  // one, SunBiz, is retired: nothing automated may write for it, and a row
+  // written now would sit as queued for ever, as 8 from October do.
+  if (isRetiredTenant(input.form.tenant_id)) return;
   const rawEmail =
     typeof input.payload.email === "string" ? input.payload.email.trim() : null;
   if (!rawEmail) return;
