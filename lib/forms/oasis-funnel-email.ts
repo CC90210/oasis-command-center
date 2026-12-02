@@ -12,11 +12,22 @@
  *
  * Idempotent per lead (one welcome), suppression-checked fail-closed, and fully
  * soft-fail: every error is caught + logged; the submission is never affected.
+ *
+ * TRANSPORT (2026-12-01): Cloudflare Email Sending first, as
+ * "Conaugh McKenna" <conaugh@oasisai.work>, the same text and HTML; the Gmail
+ * app password over SMTP only when Cloudflare's refusal proves nothing left.
+ * Every attempted send leaves its outcome row, a failure included.
  */
 import "server-only";
 import { inferForTenant } from "@/lib/ai/infer";
 import { checkSuppression } from "@/lib/email/suppression-scope";
 import { createSmtpTransport } from "@/lib/email/worker-smtp";
+import {
+  OASIS_FOUNDER_MAILBOX,
+  provesNotSent,
+  sendWithCloudflare,
+  type CloudflareEmailBinding,
+} from "@/lib/email/cloudflare-mail";
 import type { SupabaseClient } from "@supabase/supabase-js";
 
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
@@ -205,6 +216,17 @@ export type OasisFunnelWelcomeInput = {
 
 export type DeliverResult = { sent: boolean; reason?: string };
 
+/** The display name on CC's own mail. */
+export const WELCOME_FROM_NAME = "Conaugh McKenna";
+
+/** What deliverWelcomeEmail sends with; tests replace each, the real ones are used otherwise. */
+export type WelcomeTransportDeps = {
+  /** The Worker's EMAIL binding, or null for "not bound"; looked up when absent. */
+  binding?: CloudflareEmailBinding | null;
+  /** The Gmail SMTP fallback's transport; built from GMAIL_USER otherwise. */
+  transport?: { sendMail(message: Record<string, unknown>): Promise<unknown> };
+};
+
 /**
  * Send ONE transactional email to a lead and record it — the shared core.
  *
@@ -218,15 +240,18 @@ export type DeliverResult = { sent: boolean; reason?: string };
  * Returns a result instead of void: the previous caller discarded it, so a
  * failed welcome email was invisible to the orchestrator (only a console line).
  */
-export async function deliverWelcomeEmail(args: {
-  db: SupabaseClient;
-  tenantId: string;
-  leadId: string;
-  toEmail: string;
-  source: string;
-  subject: string;
-  body: string;
-}): Promise<DeliverResult> {
+export async function deliverWelcomeEmail(
+  args: {
+    db: SupabaseClient;
+    tenantId: string;
+    leadId: string;
+    toEmail: string;
+    source: string;
+    subject: string;
+    body: string;
+  },
+  deps: WelcomeTransportDeps = {},
+): Promise<DeliverResult> {
   const { db, tenantId, leadId, toEmail, source, subject, body } = args;
 
   if (!EMAIL_RE.test(toEmail)) return { sent: false, reason: "no_usable_email" };
@@ -269,33 +294,62 @@ export async function deliverWelcomeEmail(args: {
   }
   if (supp.suppressed) return { sent: false, reason: "suppressed" };
 
-  const gmailUser = process.env.GMAIL_USER;
-  const gmailPass = process.env.GMAIL_APP_PASSWORD;
-  if (!gmailUser || !gmailPass) {
-    console.error("[funnel.welcome] GMAIL_USER/GMAIL_APP_PASSWORD not set — skipping", { source });
-    return { sent: false, reason: "gmail_not_configured" };
-  }
-
+  const html = wrapInHtml(body);
   let sentOk = false;
+  let status: "sent" | "failed" | "delivery_unknown" = "failed";
   let reason: string | null = null;
-  try {
-    const transporter = await createSmtpTransport({
-      service: "gmail",
-      auth: { user: gmailUser, pass: gmailPass },
-    });
-    await transporter.sendMail({
-      from: `"Conaugh McKenna" <${gmailUser}>`,
-      to: toEmail,
-      subject,
-      text: body,
-      html: wrapInHtml(body),
-    });
+  let sentVia: "cloudflare_email" | "gmail_smtp" | null = null;
+  let messageId: string | null = null;
+
+  // Cloudflare Email Sending first: CC's own address, no mailbox password.
+  const cf = await sendWithCloudflare(
+    { from: { email: OASIS_FOUNDER_MAILBOX, name: WELCOME_FROM_NAME }, to: toEmail, subject, text: body, html },
+    { ...("binding" in deps ? { binding: deps.binding ?? null } : {}), label: "funnel.welcome" },
+  );
+  if (cf.ok) {
     sentOk = true;
-  } catch (e) {
-    reason = e instanceof Error ? e.message : "send_failed";
+    status = "sent";
+    sentVia = "cloudflare_email";
+    messageId = cf.messageId;
+  } else if (!provesNotSent(cf.code)) {
+    // It may have gone: a second copy through Gmail is how one welcome becomes two.
+    status = "delivery_unknown";
+    reason = `cloudflare ${cf.code}: it may have gone, so it was not sent again`;
+  } else {
+    // Cloudflare refused it (or is not bound here): the Gmail app password carries it.
+    const refused = cf.code === "not_bound" ? "" : `cloudflare ${cf.code}; `;
+    const gmailUser = process.env.GMAIL_USER;
+    const gmailPass = process.env.GMAIL_APP_PASSWORD;
+    if (!deps.transport && (!gmailUser || !gmailPass)) {
+      console.error("[funnel.welcome] GMAIL_USER/GMAIL_APP_PASSWORD not set and Cloudflare did not send it", { source, cloudflare: cf.code });
+      reason = `${refused}gmail_not_configured`;
+    } else {
+      try {
+        const transporter =
+          deps.transport ??
+          (await createSmtpTransport({
+            service: "gmail",
+            auth: { user: gmailUser as string, pass: gmailPass as string },
+          }));
+        await transporter.sendMail({
+          from: `"${WELCOME_FROM_NAME}" <${gmailUser || OASIS_FOUNDER_MAILBOX}>`,
+          to: toEmail,
+          subject,
+          text: body,
+          html,
+        });
+        sentOk = true;
+        status = "sent";
+        sentVia = "gmail_smtp";
+      } catch (e) {
+        reason = `${refused}${e instanceof Error ? e.message.split("\n")[0].slice(0, 200) : "send_failed"}`;
+      }
+    }
   }
 
-  await db.from("lead_interactions").insert({
+  // The outcome row, a failure included: "the email never went" is on the
+  // lead's timeline, never only in a log.
+  const recorded = await db.from("lead_interactions").insert({
     tenant_id: tenantId,
     lead_id: leadId,
     type: sentOk ? "email_sent" : "email_queued",
@@ -307,16 +361,21 @@ export async function deliverWelcomeEmail(args: {
     content_preview: body.slice(0, 1024),
     to_email: toEmail,
     metadata: {
-      status: sentOk ? "sent" : "failed",
+      status,
       sent_at: sentOk ? new Date().toISOString() : null,
       send_error: reason,
+      sent_via: sentVia,
+      message_id: messageId,
       welcome: true,
       intent: "transactional",
     },
   });
+  if (recorded.error) {
+    console.error("[funnel.welcome] outcome row not written", { lead_id: leadId, source, status, error: recorded.error.message });
+  }
 
   if (!sentOk) {
-    console.error("[funnel.welcome] send did not fire", { lead_id: leadId, source, reason });
+    console.error("[funnel.welcome] send did not fire", { lead_id: leadId, source, status, reason });
   }
   return { sent: sentOk, reason: reason || undefined };
 }
