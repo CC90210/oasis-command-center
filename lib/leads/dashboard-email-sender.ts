@@ -61,6 +61,14 @@ export type DashboardEmailCasWrite = {
   sentAt?: string | null;
 };
 
+/** What a sent transactional row's receipt records (transactionalReceiptRow). */
+export type DashboardEmailSentFacts = {
+  at: string;
+  via: "cloudflare_email" | "oasis_shared_gmail";
+  messageId: string | null;
+  fromAddress: string | null;
+};
+
 export interface DashboardEmailSenderStore {
   listRunnable(now: Date, limit: number): Promise<DashboardEmailQueueRow[]>;
   listStaleSending(now: Date, limit: number): Promise<DashboardEmailQueueRow[]>;
@@ -71,6 +79,12 @@ export interface DashboardEmailSenderStore {
     expected: DashboardEmailCasExpected,
     write: DashboardEmailCasWrite,
   ): Promise<boolean>;
+  /**
+   * Write the canonical email_sent receipt of a transactional row that just
+   * went (findCanonicalReceipt reads it back). Optional: a store without it
+   * records nothing beyond the row's own status, as before 2026-12-01.
+   */
+  recordReceipt?(row: DashboardEmailQueueRow, sent: DashboardEmailSentFacts): Promise<void>;
 }
 
 export type DashboardEmailSendResult =
@@ -195,6 +209,66 @@ export function isDashboardEmailLane(row: DashboardEmailQueueRow): boolean {
   );
 }
 
+/**
+ * The message a row asks for, as the drain sends it: recipient, subject, body,
+ * and the requesting rep it copies (also its Reply-To). One definition for the
+ * cron (app/api/cron/dashboard-email-sender) and the AI audit's send at submit
+ * (lib/forms/transactional-outbox.ts), so both send the same email.
+ */
+export function dashboardEmailContent(row: DashboardEmailQueueRow): { to: string; subject: string; body: string; copy: string | null } {
+  const metadata = dashboardEmailMetadata(row.metadata);
+  const requestedBy = typeof metadata.requested_by_email === "string" ? metadata.requested_by_email.trim() : "";
+  return {
+    to: (row.to_email || "").trim(),
+    subject: (row.subject || "").trim() || "(no subject)",
+    body: (row.content || row.content_preview || "").trim(),
+    copy: EMAIL_RE.test(requestedBy) ? requestedBy : null,
+  };
+}
+
+/** lead_interactions.provider of a transactional row's email_sent receipt. */
+export const TRANSACTIONAL_RECEIPT_PROVIDER = "oasis_transactional_receipt";
+
+/**
+ * The canonical receipt of a transactional row that went: the email_sent row
+ * findCanonicalReceipt and the health check look for (agent_source the row's,
+ * metadata.outbox_interaction_id its id), with the fields the retired PC
+ * consumer's send_gateway receipts carried. One per row: its
+ * provider_message_id is the row's delivery key under its own provider.
+ */
+export function transactionalReceiptRow(row: DashboardEmailQueueRow, sent: DashboardEmailSentFacts): Record<string, unknown> {
+  const metadata = dashboardEmailMetadata(row.metadata);
+  const body = (row.content || row.content_preview || "").trim();
+  return {
+    tenant_id: row.tenant_id,
+    lead_id: row.lead_id,
+    type: "email_sent",
+    channel: "email",
+    direction: "outbound",
+    agent_source: row.agent_source,
+    provider: TRANSACTIONAL_RECEIPT_PROVIDER,
+    provider_message_id: dashboardEmailIdempotencyKey(row),
+    subject: (row.subject || "").slice(0, 200) || null,
+    content: body,
+    content_preview: body.slice(0, 1024),
+    to_email: row.to_email,
+    sent_at: sent.at,
+    metadata: {
+      outbox_interaction_id: row.id,
+      outbox_delivery_key: row.provider_message_id,
+      outbox_kind: typeof metadata.outbox_kind === "string" ? metadata.outbox_kind : "ai_audit_confirmation",
+      form_id: typeof metadata.form_id === "string" ? metadata.form_id : null,
+      brand: "oasis",
+      intent: "transactional",
+      status: "sent",
+      sent_at: sent.at,
+      sent_via: sent.via,
+      message_id: sent.messageId,
+      from_address: sent.fromAddress,
+    },
+  };
+}
+
 export function dashboardEmailIdempotencyKey(row: DashboardEmailQueueRow): string {
   const metadata = dashboardEmailMetadata(row.metadata);
   for (const candidate of [
@@ -241,14 +315,14 @@ function expectedFor(row: DashboardEmailQueueRow): DashboardEmailCasExpected {
   return expected;
 }
 
-function withoutLiveLease(metadata: DashboardEmailMetadata): DashboardEmailMetadata {
+export function withoutLiveLease(metadata: DashboardEmailMetadata): DashboardEmailMetadata {
   const next = { ...metadata };
   delete next.claim_token;
   delete next.lease_expires_at;
   return next;
 }
 
-function sentMetadata(
+export function sentMetadata(
   row: DashboardEmailQueueRow,
   at: string,
   receipt?: DashboardEmailReceipt | null,
@@ -292,7 +366,7 @@ async function reconcileReceipt(
   });
 }
 
-function terminalMetadata(
+export function terminalMetadata(
   row: DashboardEmailQueueRow,
   status: "failed" | "suppressed" | "delivery_unknown",
   at: string,
@@ -486,6 +560,25 @@ export async function runDashboardEmailSender(args: {
 
     const attempts = Number(metadata.attempts ?? 0) + 1;
     if (result.ok) {
+      // The canonical receipt first, as send_gateway wrote one for every row the
+      // retired PC consumer sent: rows this drain sent had none (the 2026-11-10
+      // confirmation). If the status write below then fails, the next pass finds
+      // the receipt and reconciles instead of parking the row as ambiguous. A
+      // receipt that cannot be written is said on the row: nothing rescans a sent row.
+      let receiptError: string | null = null;
+      if (args.store.recordReceipt && dashboardEmailLane(claimedRow) === "ai_audit_transactional") {
+        try {
+          await args.store.recordReceipt(claimedRow, {
+            at,
+            via: "oasis_shared_gmail",
+            messageId: result.gmail_message_id || null,
+            fromAddress: result.from_address,
+          });
+        } catch (error) {
+          receiptError = error instanceof Error ? error.message.slice(0, 200) : String(error);
+          console.error("[dashboard-email-sender] receipt not recorded", { id: claimedRow.id, error: receiptError });
+        }
+      }
       const changed = await args.store.compareAndSet(
         claimedRow,
         { status: "sending", claimToken },
@@ -494,6 +587,7 @@ export async function runDashboardEmailSender(args: {
             ...sentMetadata(claimedRow, at, null, result),
             attempts,
             last_attempt_at: at,
+            ...(receiptError ? { receipt_error: receiptError } : {}),
           },
           sentAt: at,
         },

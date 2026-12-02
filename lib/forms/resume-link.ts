@@ -21,8 +21,15 @@
  *
  *   1. Insert lead_interactions row with type='email_queued'
  *   2. Emit BRAVO_OUTBOUND_QUEUED_FROM_DASHBOARD agent event
- *   3. send_gateway picks it up, sends from the tenant's GMAIL_USER
- *      identity, marks status='sent'
+ *   3. (intended) send_gateway picks it up and sends it
+ *
+ * STEP 3 NEVER EXISTED (2026-12-01). No consumer ever selected
+ * agent_source='form_intake_resume': the PC dashboard consumer took
+ * dashboard_drawer rows only, and the cloud drain that replaced it takes
+ * dashboard_drawer and the AI-audit outbox. Every row queued here stayed
+ * queued (lib/forms/next-steps-email.ts, 2026-06-17: 5 of 5). Only a funding
+ * workspace queues it since #660, the only one is retired, and
+ * maybe-queue-resume.ts writes nothing for a retired workspace.
  *
  * Idempotency: a single (form_id, lead_id) pair gets ONE resume email.
  * Re-submitting step 0 doesn't re-trigger. Enforced by checking

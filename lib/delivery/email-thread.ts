@@ -157,6 +157,12 @@ export type OutboundRecord = {
   inReplyTo: string | null;
   references: readonly string[];
   at: string;
+  /**
+   * The Message-ID the email actually carried, when its transport chose it:
+   * Cloudflare Email Sending sets its own and refuses ours. Absent, or not a
+   * Message-ID, = the one composeOasisMessage derives from the idempotency key.
+   */
+  messageId?: string | null;
 };
 
 /**
@@ -166,7 +172,8 @@ export type OutboundRecord = {
  * caller's outcome, never an error: the email itself went out).
  */
 export async function recordOutboundMessage(db: Client, r: OutboundRecord): Promise<boolean> {
-  const messageId = deskMessageId(r.idempotencyKey);
+  const sentId = typeof r.messageId === "string" ? r.messageId.trim() : "";
+  const messageId = /^<[^<>\s]{1,996}>$/.test(sentId) ? sentId : deskMessageId(r.idempotencyKey);
   try {
     const rs = await db.execute({
       sql: `INSERT INTO support_email_messages

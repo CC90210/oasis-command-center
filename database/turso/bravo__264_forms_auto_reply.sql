@@ -1,0 +1,29 @@
+-- bravo__264_forms_auto_reply.sql - an optional "got it, here is what happens
+-- next" email for a public form (2026-12-01), stored on the form itself, as
+-- forms.routing is (bravo__220): the submit route already loads the form row.
+--
+-- WHAT THIS IS. One nullable JSON column, forms.auto_reply. NULL (every form
+-- today, and the default) = no auto-reply: behaviour unchanged. To turn it on
+-- for one form:
+--   { "enabled": true, "next_steps": "<what happens next, in OASIS's words>" }
+-- "next_steps" is optional (a plain default sentence is used without it), plain
+-- text, at most 600 characters. It is written by OASIS, never by a visitor: the
+-- email never echoes anything a visitor typed.
+--
+-- WHO GETS IT. Only OASIS's own workspaces' forms (a client's form is never
+-- answered from an OASIS address), only forms without an email of their own
+-- (the AI audit's confirmation, the funnel welcome, the support desk's
+-- acknowledgement, the website check's report email), on the form's last
+-- step, once per lead per form, at most one automatic email per address a
+-- day (lib/email/auto-reply.ts). Parsed in one place, lib/forms/auto-reply.ts;
+-- tests/form-auto-reply.test.ts pins it.
+--
+-- Read through its OWN query (lib/forms/auto-reply.ts formAutoReplyConfig), so
+-- a database without this column answers "off" and every submission is taken
+-- exactly as before: deploy and migration can land in either order.
+--
+-- NOT applied by this PR. Apply, then verify with
+--   node scripts/turso_sql.mjs --db bravo-empire --json
+--     "SELECT sql FROM sqlite_master WHERE tbl_name='forms'"
+
+ALTER TABLE forms ADD COLUMN auto_reply TEXT;

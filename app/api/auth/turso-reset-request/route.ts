@@ -5,12 +5,12 @@
  * signed-in user requesting their own reset may receive a delivery/config error
  * because the session has already proven that account exists.
  */
-import { NextRequest, NextResponse } from "next/server";
+import { NextRequest, NextResponse, after } from "next/server";
 import { createClient } from "@libsql/client";
 import { createHash, randomBytes } from "node:crypto";
 import { rateLimit } from "@/lib/rate-limit";
 import { tursoAuthActive } from "@/lib/turso-auth";
-import { sendAuthEmail } from "@/lib/auth-email";
+import { alertPasswordResetFailure, sendAuthEmail } from "@/lib/auth-email";
 import { getSessionUser } from "@/lib/supabase-server";
 import { validateActiveInviteForEmail } from "@/lib/invite-account-recovery";
 import { getClientIp } from "@/lib/api-helpers";
@@ -121,6 +121,14 @@ export async function POST(req: NextRequest) {
         code: delivery.code,
         authenticatedSelf: isAuthenticatedSelf,
       });
+      // CC hears about it (the code only, never the address), after the answer,
+      // so the answer stays the same and on the same clock as any other.
+      const code = delivery.code;
+      after(() =>
+        alertPasswordResetFailure(code)
+          .then(() => undefined)
+          .catch((err) => console.error("[turso-reset-request] failure alert threw", err instanceof Error ? err.message : String(err))),
+      );
       return unavailableForAuthenticatedSelf(isAuthenticatedSelf);
     }
   }

@@ -35,7 +35,16 @@ export function claimKeyFor(scanId: string): string | null {
 }
 
 export type ClaimResult =
-  | { ok: true; engagementId: string; alreadyClaimed: boolean }
+  | {
+      ok: true;
+      engagementId: string;
+      alreadyClaimed: boolean;
+      /** Who claimed it and through which front door, for the follow-up (lib/site-scan/report-email.ts). */
+      leadId: string;
+      formSlug: string;
+      scan: { id: string; domain: string; score: number | null };
+      contact: { name: string | null; email: string | null; company: string | null };
+    }
   | {
       ok: false;
       error: "scan_not_found" | "bad_token" | "bad_claim_key" | "lead_not_found" | "wrong_workspace" | "wrong_form" | "audit_not_opened";
@@ -46,9 +55,11 @@ export type ClaimResult =
  * uses while it is switched on) and the AI audit intake (the claim before the scan was its own
  * offer, and the fallback while free-scan is off). Both are this workspace's audit front doors.
  */
-async function claimFormIds(db: Client, tenantId: string): Promise<string[]> {
-  const rs = await db.execute({ sql: "SELECT id FROM forms WHERE tenant_id = ? AND slug IN (?, ?)", args: [tenantId, SCAN_OFFER_SLUG, AUDIT_FUNNEL.formSlug] });
-  return rs.rows.map((r) => r.id).filter((id): id is string => typeof id === "string" && !!id);
+async function claimForms(db: Client, tenantId: string): Promise<Array<{ id: string; slug: string }>> {
+  const rs = await db.execute({ sql: "SELECT id, slug FROM forms WHERE tenant_id = ? AND slug IN (?, ?)", args: [tenantId, SCAN_OFFER_SLUG, AUDIT_FUNNEL.formSlug] });
+  return rs.rows
+    .map((r) => ({ id: typeof r.id === "string" ? r.id : "", slug: typeof r.slug === "string" ? r.slug : "" }))
+    .filter((f) => !!f.id);
 }
 
 /**
@@ -85,8 +96,8 @@ export async function claimScan(
   if (verified.payload.tenant !== AUDIT_FUNNEL.tenantSlug) return { ok: false, error: "wrong_workspace" };
   // Only an audit front door opens an audit (the scan's offer form or the audit intake): a token
   // from the workspace's other forms is not one.
-  const formIds = await claimFormIds(db, input.tenantId);
-  if (!formIds.includes(verified.payload.form_id)) return { ok: false, error: "wrong_form" };
+  const frontDoor = (await claimForms(db, input.tenantId)).find((f) => f.id === verified.payload.form_id);
+  if (!frontDoor) return { ok: false, error: "wrong_form" };
   const lead = await readLead(db, input.tenantId, verified.payload.lead_id);
   if (!lead) return { ok: false, error: "lead_not_found" };
 
@@ -111,7 +122,15 @@ export async function claimScan(
   // Last, the row's record of the first claim (a conditional UPDATE: of two racing, one wins).
   const reserved = await reserveClaim(db, { tenantId: input.tenantId, id: scan.id, leadRecordId: lead.id, now: input.now });
   if (reserved !== "taken") await setClaimEngagement(db, { tenantId: input.tenantId, id: scan.id, leadRecordId: lead.id, engagementId, now: input.now });
-  return { ok: true, engagementId, alreadyClaimed: reserved === "mine" };
+  return {
+    ok: true,
+    engagementId,
+    alreadyClaimed: reserved === "mine",
+    leadId: lead.id,
+    formSlug: frontDoor.slug,
+    scan: { id: scan.id, domain: scan.domain, score: scan.score?.total ?? null },
+    contact: { name: lead.contactName, email: lead.email, company: lead.businessName },
+  };
 }
 
 /**

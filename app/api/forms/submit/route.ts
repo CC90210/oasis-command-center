@@ -76,6 +76,8 @@ import {
 } from "@/lib/forms/ai-audit-notify";
 import { hasOwnFunnelAlert, notifyOfferLead } from "@/lib/offer-pages/notify";
 import { offerPagesDb } from "@/lib/offer-pages/store";
+import { hasOwnTransactionalEmail, maybeSendFormAutoReply } from "@/lib/forms/auto-reply";
+import { isOasisInternalTenant } from "@/lib/ai/tools/client-safe-registry";
 import { maybeGenerateApplicationDocument } from "@/lib/forms/application-document";
 import { sendSunbizLeadEvent } from "@/lib/notify/sunbiz-events";
 import { sendFormCompletionEmail } from "@/lib/notify/form-completion-email";
@@ -2479,6 +2481,32 @@ async function handleSubmit(req: NextRequest, body: SubmitBody) {
           error: err instanceof Error ? err.message : String(err),
         });
       }),
+    );
+  }
+
+  // A form's own "got it, here is what happens next" email, OFF unless its
+  // config turns it on (lib/forms/auto-reply.ts, forms.auto_reply): OASIS's own
+  // forms only, never one that already answers with an email of its own, never
+  // the visitor's own words, one per lead per form and one a day per address.
+  if (isLastStep && isOasisInternalTenant(form.tenant_id) && !hasOwnTransactionalEmail(form)) {
+    const replyAnswers = { ...mergedAnswers };
+    after(() =>
+      maybeSendFormAutoReply({
+        db,
+        form: { id: form.id, tenant_id: form.tenant_id, slug: form.slug, name: form.name || null },
+        leadId: link.lead_id,
+        answers: replyAnswers,
+        fields: steps.flatMap((s) => s.fields),
+      })
+        .then((r) => {
+          if (r.status !== "off") console.info("[forms.submit.auto_reply]", { form_id: form.id, lead_id: link.lead_id, status: r.status });
+        })
+        .catch((err) => {
+          console.error("[forms.submit.auto_reply.failed]", {
+            lead_id: link.lead_id,
+            error: err instanceof Error ? err.message : String(err),
+          });
+        }),
     );
   }
 

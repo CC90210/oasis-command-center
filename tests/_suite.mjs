@@ -90,6 +90,22 @@ const TESTS = [
     "tests/turso-session-version.test.ts",
     "tests/auth-oauth-continuation.test.ts",
   "tests/auth-email-sender.test.ts",
+  // Cloudflare Email Sending, the one send every machine-written email shares
+  // (lib/email/cloudflare-mail.ts): the From allow-list is wrangler.jsonc's,
+  // header injection is refused, headers it would refuse are dropped.
+  "tests/cloudflare-mail.test.ts",
+  // The daily mail canary (one fixed email, signed like the support routes) and
+  // its address never paging CC.
+  "tests/mail-canary.test.ts",
+  // The website check answers at once: the visitor's report email (one per
+  // scan, one a day per address, never for a partner) and CC's alert.
+  "tests/site-scan-report-email.test.ts",
+  // The AI-audit confirmation leaves at submit through Cloudflare; the cron
+  // drain is its retry, and both write the canonical email_sent receipt.
+  "tests/ai-audit-confirmation-cloudflare.test.ts",
+  // The funnel welcome (Cloudflare first, Gmail fallback, a row for a failure),
+  // a form's opt-in auto-reply, and CC's alert when a reset email fails.
+  "tests/transactional-mail-cloudflare.test.ts",
   "tests/middleware-prefix.test.ts",
   "tests/pipeline-inline-stage.test.ts",
   "tests/onboarding-gate.test.ts",
@@ -459,6 +475,9 @@ const TESTS = [
   "tests/support-inbox-rules.test.ts",
   // Two requests for one message or one draft, released together: one state.
   "tests/support-inbox-races.test.ts",
+  // The instant acknowledgement goes through Cloudflare Email Sending first, the
+  // Gmail path as its fallback, and the Message-ID Cloudflare gave it threads.
+  "tests/support-ack-cloudflare.test.ts",
   // Skills Training: the store, the machine-keyed check-in routes a PC calls,
   // and the founder-only admin routes. Registered here because package.json
   // and ci.yml were leased by another build track when this landed.

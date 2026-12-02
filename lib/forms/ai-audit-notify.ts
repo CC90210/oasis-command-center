@@ -36,6 +36,7 @@ import {
   queueAiAuditConfirmation,
   TRANSACTIONAL_OUTBOX_SOURCE,
 } from "@/lib/forms/transactional-outbox";
+import { isMailCanaryAddress } from "@/lib/email/mail-canary";
 
 /** Distinct source tag → its own idempotency slot, so an ai-audit confirmation
  *  and a personal-funnel welcome never suppress each other for the same lead. */
@@ -302,6 +303,8 @@ export async function notifyAiAuditStarted(input: {
   // offer-page lead alert, so the two can never disagree about what a new lead
   // is. See lib/forms/first-submission.ts.
   if (!(await isFirstSubmissionForLead({ db, tenantId, formId, leadId, submissionId }))) return;
+  // The daily mail check's own address (lib/email/mail-canary.ts) never pages CC.
+  if (isMailCanaryAddress(answers.email)) return;
 
   // sendTelegram posts with parse_mode: "HTML", and every value below is
   // typed by a stranger into a public form. Unescaped, a company called
@@ -455,8 +458,16 @@ export async function ensureAiAuditSubmissionDelivery(
       emailBody: body,
       smsBody: `${firstName}, thanks for completing your OASIS AI audit. We have your answers and will follow up with the clearest next step. Reply STOP to opt out.`,
     });
-    if (queued.email.queued) {
-      emailNote = "queued through send_gateway";
+    // What the send at submit did with the row it just queued (transactional-outbox.ts).
+    const atOnce = queued.email.immediate;
+    if (queued.email.queued && atOnce?.status === "sent") {
+      emailNote = "sent at once (Cloudflare Email Sending)";
+    } else if (queued.email.queued && atOnce?.status === "delivery_unknown") {
+      emailNote = `NOT CONFIRMED: Cloudflare ${atOnce.reason ?? "gave no answer"}; it may have gone, so it is not sent again`;
+    } else if (queued.email.queued && atOnce?.status === "suppressed") {
+      emailNote = "not sent: the address opted out of email";
+    } else if (queued.email.queued) {
+      emailNote = `queued for the email sender${atOnce?.reason ? ` (not sent at once: ${atOnce.reason})` : ""}`;
     } else if (queued.email.reason === "already_queued") {
       emailNote = "already queued earlier";
     } else if (queued.email.reason === "already_sent") {
@@ -480,6 +491,8 @@ export async function notifyAiAuditSubmission(
   // Both writes use deterministic keys. A repeat submission repairs a missing
   // event or queue row without duplicating either one.
   const { emailNote, bookedCall } = await ensureAiAuditSubmissionDelivery(input);
+  // The daily mail check's own address (lib/email/mail-canary.ts) never pages CC.
+  if (isMailCanaryAddress(toEmail)) return;
 
   const alert = buildAiAuditAlert(answers, score, {
     bookedCall,
