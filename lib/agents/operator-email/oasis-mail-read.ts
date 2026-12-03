@@ -12,9 +12,13 @@
  * workspace and every other mailbox keeps the Gmail readers, unchanged.
  *
  * SAME SHAPE as the Gmail readers (MonitoredMessage), so ingest.ts is unchanged:
- *   - id / threadId are Gmail's API ids (hex of X-GM-MSGID / X-GM-THRID).
- *     OASIS Mail keeps Google's own ids for the imported history, so a message
- *     gmail-read already ingested dedupes against the same id after the switch;
+ *   - id / threadId are the ones the box's reader used before the switch, so a
+ *     message it already ingested dedupes against the same id: imap-read's
+ *     (the RFC Message-ID, X-GM-THRID) for an app-password box, gmail-read's
+ *     (Gmail's API ids, the hex of X-GM-MSGID / X-GM-THRID) for an OAuth one.
+ *     OASIS Mail keeps Google's ids and Message-IDs for the imported history;
+ *   - a message up to 8 MiB is read whole (an attachment before the text cannot
+ *     hide it); a bigger one only from the start;
  *   - internalDate is the service's receipt time (epoch ms), never the sender's
  *     Date header, so the cron's held-message cursor stays trustworthy;
  *   - the window is the newest `max` INBOX messages since the cursor, as before.
@@ -43,10 +47,21 @@ type BundleReader = (tenantId: string, userId: string, service: string) => Promi
 /** OASIS's own workspace: the only one whose agent may read an OASIS mailbox through the Worker's token. */
 export const OASIS_MAIL_READER_TENANT_ID = WEBDEV_TENANT_ID;
 
-/** Bytes of each message read for its text: enough for any real body, never a 25 MB attachment. */
-const RAW_READ_BYTES = 512 * 1024;
+/** A message up to this size is read whole, as imap-read does: an attachment before the text cannot hide it. */
+const WHOLE_READ_BYTES = 8 * 1024 * 1024;
+/** Above it, only the start is read (a Worker parsing a 25 MB message whole could run out of memory). */
+const PARTIAL_READ_BYTES = 512 * 1024;
 /** uid-only pages walked to find the newest messages since the cursor (500 each). */
 const MAX_UID_PAGES = 40;
+
+/**
+ * Which ids a box's messages carry, so ingest's dedupe (on msg.id) still
+ * matches what the reader before the switch stored: "imap" is imap-read's
+ * (the RFC Message-ID, X-GM-THRID as the thread), "gmail_api" is gmail-read's
+ * (Gmail's API ids, the hex of X-GM-MSGID / X-GM-THRID).
+ */
+export type OasisMailIdStyle = "imap" | "gmail_api";
+export type OasisMailReadTarget = { address: string; ids: OasisMailIdStyle };
 
 /**
  * The OASIS Mail mailbox this operator's box is read from, or null to keep the
@@ -58,17 +73,17 @@ export async function oasisMailReadTarget(
   userId: string,
   mailbox: Mailbox,
   deps: { env?: Env; bundle?: BundleReader } = {},
-): Promise<string | null> {
+): Promise<OasisMailReadTarget | null> {
   if (!oasisMailSelected(deps.env ?? process.env)) return null;
   if (tenantId !== OASIS_MAIL_READER_TENANT_ID) return null;
   const read = deps.bundle ?? getUserIntegrationBundle;
   const personal = mailbox === "personal";
   const imap = await read(tenantId, userId, personal ? "gmail_imap_personal" : "gmail_imap").catch(() => ({}) as Record<string, string>);
   const imapAddress = (imap.address || "").trim().toLowerCase();
-  if (imapAddress && imap.app_password) return isOasisMailIdentity(imapAddress) ? imapAddress : null;
+  if (imapAddress && imap.app_password) return isOasisMailIdentity(imapAddress) ? { address: imapAddress, ids: "imap" } : null;
   const oauth = await read(tenantId, userId, personal ? "gmail_oauth_personal" : "gmail_oauth").catch(() => ({}) as Record<string, string>);
   const oauthAddress = (oauth.gmail_address || "").trim().toLowerCase();
-  return isOasisMailIdentity(oauthAddress) ? oauthAddress : null;
+  return isOasisMailIdentity(oauthAddress) ? { address: oauthAddress, ids: "gmail_api" } : null;
 }
 
 /** The cron's Gmail-style window ("after:<unix>" / "newer_than:Nd") as epoch ms; two days by default. */
@@ -92,11 +107,16 @@ export function gmailApiId(decimal: string): string {
   }
 }
 
-function toMonitored(item: OasisMailItem, parsed: { text: string; date: string; subject: string }, identity: string): MonitoredMessage {
-  const id = gmailApiId(item.msgId) || item.messageId || `oasis_uid_${item.uid}`;
+function toMonitored(
+  item: OasisMailItem,
+  parsed: { text: string; date: string; subject: string },
+  identity: string,
+  ids: OasisMailIdStyle,
+): MonitoredMessage {
+  const id = ids === "imap" ? item.messageId || `uid_${item.uid}` : gmailApiId(item.msgId) || item.messageId || `oasis_uid_${item.uid}`;
   return {
     id,
-    threadId: gmailApiId(item.threadId) || id,
+    threadId: (ids === "imap" ? item.threadId : gmailApiId(item.threadId)) || id,
     subject: item.subject || parsed.subject,
     from: item.from,
     to: item.to.join(", "),
@@ -121,7 +141,7 @@ async function parseRaw(bytes: Uint8Array): Promise<{ text: string; date: string
 export async function readMailboxOasisMail(
   identity: string,
   opts: { query?: string; max?: number } = {},
-  deps: { env?: Env; binding?: OasisMailFetcher | null; now?: () => number } = {},
+  deps: { env?: Env; binding?: OasisMailFetcher | null; now?: () => number; ids?: OasisMailIdStyle } = {},
 ): Promise<{ messages: MonitoredMessage[]; diag: string }> {
   try {
     const mailbox = identity.trim().toLowerCase();
@@ -156,13 +176,14 @@ export async function readMailboxOasisMail(
     const out: MonitoredMessage[] = [];
     let skipped = 0;
     for (const item of items) {
-      const raw = await oasisMailRaw(client, mailbox, item.uid, { maxBytes: RAW_READ_BYTES });
+      const whole = item.size > 0 && item.size <= WHOLE_READ_BYTES;
+      const raw = await oasisMailRaw(client, mailbox, item.uid, whole ? {} : { maxBytes: PARTIAL_READ_BYTES });
       if (!raw.ok) {
         // As the Gmail readers do: skip one unreadable message, keep the tick alive.
         skipped += 1;
         continue;
       }
-      out.push(toMonitored(item, await parseRaw(raw.bytes), mailbox));
+      out.push(toMonitored(item, await parseRaw(raw.bytes), mailbox, deps.ids ?? "gmail_api"));
     }
     return { messages: out, diag: skipped ? `ok_${out.length}_skipped_${skipped}` : `ok_${out.length}` };
   } catch {

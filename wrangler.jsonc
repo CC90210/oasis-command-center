@@ -20,8 +20,6 @@
   "services": [
     { "binding": "WORKER_SELF_REFERENCE", "service": "oasis-command-center" },
     { "binding": "SEO_MEASURE", "service": "oasis-seo-measure" },
-    // OASIS Mail (mail.oasisai.work). Used only with OASIS_MAIL_TRANSPORT=oasis-mail
-    // and the OASIS_MAIL_TOKEN secret (lib/email/oasis-mail.ts); idle otherwise.
     { "binding": "OASIS_MAIL", "service": "oasis-mail" }
   ],
   "send_email": [

@@ -125,6 +125,8 @@ function fakeService(handler: (call: Call, index: number, calls: Call[]) => Repl
 const json = (status: number, body: unknown, headers: Record<string, string> = {}) =>
   new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json", ...headers } });
 const SENT = (n = 1) => ({ uid: 1000040 + n, msg_id: "4611686018427387905", thread_id: "4611686018427387001", message_id: `<cf-${n}@oasisai.work>` });
+/** GET /sends/{key} for a key the service never received (oasis-mail lib/service/send.ts). */
+const NO_SUCH_SEND = () => json(404, { error: { code: "no_such_send", message: "No send with this Idempotency-Key was received" } });
 const isPost = (c: Call) => c.method === "POST" && c.url.pathname === "/api/service/v1/send-raw";
 const isLookup = (c: Call) => c.method === "GET" && c.url.pathname.startsWith("/api/service/v1/sends/");
 
@@ -418,7 +420,7 @@ async function main() {
 
   await check("5xx then 404 (never received): ONE fresh attempt with the SAME key", async () => {
     const svc = fakeService((c, _i, calls) => {
-      if (isLookup(c)) return json(404, { error: { code: "not_found", message: "x" } });
+      if (isLookup(c)) return NO_SUCH_SEND();
       return calls.filter(isPost).length === 1 ? json(500, {}) : json(200, SENT(5));
     });
     const { t } = transportOver(svc);
@@ -429,7 +431,7 @@ async function main() {
   });
 
   await check("5xx, 404, 5xx, 404: both requests answered and never recorded, so refused (send_failed), no third POST", async () => {
-    const svc = fakeService((c) => (isLookup(c) ? json(404, {}) : json(500, {})));
+    const svc = fakeService((c) => (isLookup(c) ? NO_SUCH_SEND() : json(500, {})));
     const { t } = transportOver(svc);
     await rejectsAs(t.sendMail(message()), "send_failed", /not_received/);
     assert.equal(svc.calls.filter(isPost).length, 2);
@@ -484,10 +486,32 @@ async function main() {
   });
 
   await check("timeout, 404, timeout, 404: a request of ours may still land, so delivery_unknown, no third POST", async () => {
-    const svc = fakeService((c) => (isPost(c) ? "hang" : json(404, {})));
+    const svc = fakeService((c) => (isPost(c) ? "hang" : NO_SUCH_SEND()));
     const { t } = transportOver(svc);
     await rejectsAs(t.sendMail(message()), "delivery_unknown", /not_received_request_unanswered/);
     assert.equal(svc.calls.filter(isPost).length, 2);
+  });
+
+  for (const [label, refusal] of [
+    ["a long 429", () => json(429, { error: { code: "rate_limited", message: "x" } }, { "retry-after": "120" })],
+    ["a 422", () => json(422, { error: { code: "recipient_refused", message: "x" } })],
+  ] as const) {
+    await check(`timeout, never received, then the retry gets ${label}: held, since the first request may still land`, async () => {
+      const svc = fakeService((c, _i, calls) => {
+        if (isLookup(c)) return NO_SUCH_SEND();
+        return calls.filter(isPost).length === 1 ? "hang" : refusal();
+      });
+      const { t } = transportOver(svc);
+      await rejectsAs(t.sendMail(message()), "delivery_unknown", /after_unanswered_request/);
+      assert.equal(svc.calls.filter(isPost).length, 2);
+    });
+  }
+
+  await check("a 404 that is not the service's no_such_send (a route it lacks) proves nothing: held, no fresh attempt", async () => {
+    const svc = fakeService((c) => (isPost(c) ? json(500, {}) : json(404, { error: { code: "not_found", message: "No such route." } })));
+    const { t } = transportOver(svc);
+    await rejectsAs(t.sendMail(message()), "delivery_unknown", /lookup_failed/);
+    assert.equal(svc.calls.filter(isPost).length, 1);
   });
 
   // 6. The shared sender end to end (HTTPS path, process env, real composition) -------
@@ -520,7 +544,7 @@ async function main() {
     const { sendOasisSharedGmail } = await import("../lib/integrations/oasis-shared-gmail-send");
     // The connection fails on every POST and the record says "never received":
     // two requests may still be in transit, so it must be held.
-    const svc = fakeService((c) => (isPost(c) ? "throw" : json(404, {})));
+    const svc = fakeService((c) => (isPost(c) ? "throw" : NO_SUCH_SEND()));
     const realFetch = globalThis.fetch;
     Object.assign(process.env, ENV);
     globalThis.fetch = svc.fetch as typeof fetch;
@@ -618,7 +642,7 @@ async function main() {
   await check("reader target: OASIS's workspace, switched on, a box connected as an OASIS mailbox; nothing else", async () => {
     const bundles = (map: Record<string, Record<string, string>>) => async (_t: string, _u: string, s: string) => map[s] ?? {};
     const imapConaugh = { gmail_imap: { address: "Conaugh@OasisAI.work", app_password: "x" } };
-    assert.equal(await oasisMailReadTarget(OASIS_TENANT, "u1", "work", { env: ENV, bundle: bundles(imapConaugh) }), CONAUGH);
+    assert.deepEqual(await oasisMailReadTarget(OASIS_TENANT, "u1", "work", { env: ENV, bundle: bundles(imapConaugh) }), { address: CONAUGH, ids: "imap" });
     assert.equal(await oasisMailReadTarget(OASIS_TENANT, "u1", "work", { env: {}, bundle: bundles(imapConaugh) }), null, "switch off");
     assert.equal(await oasisMailReadTarget("aa04fa1f-ad6a-44b0-ac4b-2ff5d1067110", "u1", "work", { env: ENV, bundle: bundles(imapConaugh) }), null, "another workspace");
     assert.equal(
@@ -626,7 +650,10 @@ async function main() {
       null,
       "the app-password box decides, as read-dispatch does",
     );
-    assert.equal(await oasisMailReadTarget(OASIS_TENANT, "u1", "personal", { env: ENV, bundle: bundles({ gmail_oauth_personal: { gmail_address: SUPPORT } }) }), SUPPORT);
+    assert.deepEqual(
+      await oasisMailReadTarget(OASIS_TENANT, "u1", "personal", { env: ENV, bundle: bundles({ gmail_oauth_personal: { gmail_address: SUPPORT } }) }),
+      { address: SUPPORT, ids: "gmail_api" },
+    );
     assert.equal(await oasisMailReadTarget(OASIS_TENANT, "u1", "work", { env: ENV, bundle: bundles({ gmail_oauth_personal: { gmail_address: SUPPORT } }) }), null);
   });
 
@@ -650,6 +677,31 @@ async function main() {
       `Body of message ${n}.`,
       "",
     ].join("\r\n");
+  /** A message whose 700 KiB attachment comes BEFORE its text part. */
+  const attachmentFirst = (n: number) =>
+    [
+      `From: Client ${n} <client${n}@example.test>`,
+      `To: ${CONAUGH}`,
+      `Subject: Deal ${n}`,
+      `Date: Thu, 03 Dec 2026 1${n}:00:00 +0000`,
+      `Message-ID: <client-${n}@example.test>`,
+      "MIME-Version: 1.0",
+      'Content-Type: multipart/mixed; boundary="b1"',
+      "",
+      "--b1",
+      "Content-Type: application/octet-stream",
+      'Content-Disposition: attachment; filename="big.bin"',
+      "Content-Transfer-Encoding: base64",
+      "",
+      Buffer.alloc(700 * 1024, 0x41).toString("base64").replace(/.{76}/g, "$&\r\n"),
+      "--b1",
+      "Content-Type: text/plain; charset=utf-8",
+      "",
+      `The text after the attachment ${n}.`,
+      "--b1--",
+      "",
+    ].join("\r\n");
+  const sizes: Record<number, number> = {};
   const item = (uid: number) => ({
     uid,
     msg_id: String(4611686018427387904n + BigInt(uid)),
@@ -659,7 +711,7 @@ async function main() {
     starred: false,
     draft: false,
     internal_date: 1_796_000_000_000 + uid,
-    size: 300,
+    size: sizes[uid] ?? 300,
     has_attachments: false,
     from: `Client ${uid} <client${uid}@example.test>`,
     to: [CONAUGH],
@@ -668,7 +720,7 @@ async function main() {
     message_id: `<client-${uid}@example.test>`,
   });
   /** A mailbox of five uids over two uid-only pages, lookup by uid, and raw by uid. */
-  const mailboxService = (opts: { failRaw?: number; listStatus?: number } = {}) =>
+  const mailboxService = (opts: { failRaw?: number; listStatus?: number; attachmentFirstUid?: number } = {}) =>
     fakeService((c) => {
       const p = c.url.pathname;
       if (c.method === "GET" && p === `/api/service/v1/mailboxes/${CONAUGH}/messages`) {
@@ -685,7 +737,17 @@ async function main() {
       if (c.method === "GET" && raw) {
         const uid = Number(raw[1]);
         if (uid === opts.failRaw) return json(500, {});
-        return new Response(rawMessage(uid - 1000000), { status: 200, headers: { "content-type": "message/rfc822" } });
+        const bytes = new TextEncoder().encode(uid === opts.attachmentFirstUid ? attachmentFirst(uid - 1000000) : rawMessage(uid - 1000000));
+        // Range as the service answers it: 206 with the slice and the total after the slash.
+        const range = /^bytes=0-(\d+)$/.exec(c.headers.get("range") ?? "");
+        if (range) {
+          const end = Math.min(bytes.length, Number(range[1]) + 1);
+          return new Response(bytes.slice(0, end), {
+            status: 206,
+            headers: { "content-type": "message/rfc822", "content-range": `bytes 0-${end - 1}/${bytes.length}` },
+          });
+        }
+        return new Response(bytes, { status: 200, headers: { "content-type": "message/rfc822" } });
       }
       return json(404, { error: { code: "not_found", message: p } });
     });
@@ -715,9 +777,26 @@ async function main() {
     assert.deepEqual(JSON.parse(lookup?.text ?? "{}"), { uids: [1000003, 1000004, 1000005] });
     const raws = svc.calls.filter((c) => c.url.pathname.endsWith("/raw"));
     assert.equal(raws.length, 3);
-    for (const c of raws) assert.equal(c.headers.get("range"), "bytes=0-524287");
+    for (const c of raws) assert.equal(c.headers.get("range"), null, "small messages are read whole");
     assert.ok(svc.calls.every((c) => c.method === "GET" || c.url.pathname.endsWith("/lookup")), "read-only: no modify, no labels");
     assert.ok(svc.calls.every((c) => c.headers.get("authorization") === `Bearer ${TOKEN}`));
+  });
+
+  await check("reader: up to 8 MiB a message is read whole (text after a 700 KiB attachment is found); above, only its start", async () => {
+    sizes[1000004] = new TextEncoder().encode(attachmentFirst(4)).length;
+    sizes[1000005] = 9 * 1024 * 1024;
+    try {
+      const svc = mailboxService({ attachmentFirstUid: 1000004 });
+      const read = await readMailboxOasisMail(CONAUGH, { max: 2 }, { env: ENV, binding: svc.fetcher });
+      assert.equal(read.diag, "ok_2");
+      assert.match(read.messages[0].body, /The text after the attachment 4\./);
+      const rangeOf = (uid: number) => svc.calls.find((c) => c.url.pathname.endsWith(`/${uid}/raw`))?.headers.get("range") ?? null;
+      assert.equal(rangeOf(1000004), null, "read whole");
+      assert.equal(rangeOf(1000005), "bytes=0-524287", "only the start of a 9 MiB message");
+    } finally {
+      delete sizes[1000004];
+      delete sizes[1000005];
+    }
   });
 
   await check("reader: failures are a diag, never a throw; one unreadable message is skipped", async () => {
@@ -741,6 +820,8 @@ async function main() {
       const read = await readMailbox(OASIS_TENANT, "u1", "work", { query: "after:1796000000 -in:chats", max: 40 });
       assert.equal(read.diag, "ok_5");
       assert.ok(svc.calls.length > 0 && svc.calls.every((c) => c.url.origin === "https://mail.oasisai.work"));
+      assert.equal(read.messages[0].id, "<client-1000001@example.test>", "an app-password box keeps imap-read's ids, so nothing is ingested twice");
+      assert.equal(read.messages[0].threadId, "4611686018427387001");
     } finally {
       globalThis.fetch = realFetch;
       userBundles = {};

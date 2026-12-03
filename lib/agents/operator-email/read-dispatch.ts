@@ -26,7 +26,7 @@ export async function readMailbox(
   opts: { query?: string; max?: number } = {},
 ): Promise<{ messages: MonitoredMessage[]; diag: string }> {
   const oasisMailbox = await oasisMailReadTarget(tenantId, userId, mailbox);
-  if (oasisMailbox) return readMailboxOasisMail(oasisMailbox, opts);
+  if (oasisMailbox) return readMailboxOasisMail(oasisMailbox.address, opts, { ids: oasisMailbox.ids });
   if (await hasImapMailbox(tenantId, userId, mailbox)) {
     const imap = await readMailboxImap(tenantId, userId, mailbox, opts);
     if (!imap.diag.startsWith("imap_")) return imap;

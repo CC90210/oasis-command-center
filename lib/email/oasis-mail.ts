@@ -31,9 +31,12 @@
  * GET /sends/{key}, the service's own record, and acts on the answer:
  *   sent       -> sent (the message id the recipient saw comes back);
  *   failed     -> refused, nothing went out;
- *   404        -> never received: ONE fresh attempt with the SAME key, which is
+ *   404        -> never received (code no_such_send; any other 404 proves
+ *                 nothing): ONE fresh attempt with the SAME key, which is
  *                 safe however the first request ends (a repeated key returns
- *                 the first result and sends nothing);
+ *                 the first result and sends nothing). If the first request
+ *                 went unanswered, it may still arrive, so after that only
+ *                 "sent" is final and a refusal of the retry is held;
  *   in_flight  -> asked again shortly, within a budget; still in flight after
  *                 it, or the record cannot be read -> "unknown", which callers
  *                 hold as delivery_unknown (the state the dashboard queue,
@@ -283,7 +286,9 @@ async function lookupSend(client: OasisMailClient, key: string, o: Required<Oasi
     try {
       const timeoutMs = Math.max(1, Math.min(o.lookupTimeoutMs, deadline - o.now()));
       const answer = await call(client, "GET", `/sends/${key}`, { timeoutMs });
-      if (answer.status === 404) return { state: "not_received" };
+      // Only the service's own "no such send" proves the key was never received.
+      // A 404 from anywhere else (a route the deployed service lacks) proves nothing.
+      if (answer.status === 404 && errorCode(answer.bytes) === "no_such_send") return { state: "not_received" };
       const body = answer.status === 200 ? json(answer.bytes) : null;
       if (body?.state === "sent") {
         const sent = sentFrom(body);
@@ -339,6 +344,12 @@ export async function oasisMailSendRaw(
   // True once a POST of ours went unanswered: it may still reach the service,
   // so "never received" no longer proves nothing will be sent.
   let unanswered = false;
+  // True once such a POST was also unknown to the service when asked: it may
+  // still arrive and send, so from then on only "sent" is final, and anything
+  // the retry is refused with is held instead of reported as nothing sent.
+  let unaccounted = false;
+  const settle = (outcome: OasisMailSendOutcome): OasisMailSendOutcome =>
+    unaccounted && outcome.status === "refused" ? { status: "unknown", code: `${outcome.code}_after_unanswered_request` } : outcome;
   for (let posts = 1; ; posts++) {
     let answer: Answer | null = null;
     try {
@@ -362,22 +373,25 @@ export async function oasisMailSendRaw(
           await o.sleep(wait);
           continue;
         }
-        return { status: "refused", code: "rate_limited", httpStatus: 429, retryAfterS: Math.ceil(wait / 1000) };
+        return settle({ status: "refused", code: "rate_limited", httpStatus: 429, retryAfterS: Math.ceil(wait / 1000) });
       } else if (answer.status !== 408 && answer.status !== 409 && answer.status < 500) {
         // 400/401/403/404/413/422: refused, nothing went out. 422 names why.
-        return refuse(errorCode(answer.bytes) || `http_${answer.status}`, answer.status);
+        return settle(refuse(errorCode(answer.bytes) || `http_${answer.status}`, answer.status));
       }
       // 408, 409 (this key is in flight), 5xx: the outcome is unknown.
     }
 
     const verdict = await lookupSend(client, key, o);
     if (verdict.state === "sent") return { status: "sent", reconciled: true, ...verdict.sent };
-    if (verdict.state === "failed") return refuse(verdict.code);
+    if (verdict.state === "failed") return settle(refuse(verdict.code));
     if (verdict.state === "not_received") {
       // A fresh attempt is safe, and with the same key it stays safe even if
       // the first request turns up late: one of the two sends, the other
       // returns its result or 409.
-      if (posts < MAX_POSTS) continue;
+      if (posts < MAX_POSTS) {
+        if (unanswered) unaccounted = true;
+        continue;
+      }
       return unanswered ? { status: "unknown", code: "not_received_request_unanswered" } : refuse("not_received");
     }
     return { status: "unknown", code: verdict.state === "in_flight" ? "in_flight" : "lookup_failed" };
