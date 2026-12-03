@@ -6,11 +6,13 @@
  * /api/calendar/feed/ through and the secret in the path is the credential
  * (lib/calendar/feed-tokens.ts: 32 random bytes, matched by hash, revocable).
  * Every refusal is the same bare 404, whether the switch is off, the secret is
- * malformed, unknown or revoked, so a guess learns nothing. Read-only: GET only.
+ * malformed, unknown or revoked, or its owner is no longer an active member of
+ * the workspace, so a guess learns nothing. Read-only: GET only.
  */
 
 import { FEED_NAME, loadOwnerFeed } from "@/lib/calendar/feed-load";
 import { calendarFeedEnabled, resolveFeedSecret } from "@/lib/calendar/feed-tokens";
+import { memberStanding } from "@/lib/team";
 
 export const dynamic = "force-dynamic";
 
@@ -35,6 +37,15 @@ export async function GET(_req: Request, ctx: Ctx): Promise<Response> {
     return new Response("Unavailable", { status: 503, headers: { "cache-control": "no-store", "retry-after": "300" } });
   }
   if (!owner) return notFound();
+  // On every request: a link outlives nobody's membership. Deactivation and
+  // removal revoke it (lib/team-activation.ts, lib/team.ts); this check holds
+  // even if that revoke never ran.
+  try {
+    if ((await memberStanding(owner.tenantId, owner.userId)).standing !== "active") return notFound();
+  } catch (error) {
+    console.error("[calendar.feed] membership check failed", error instanceof Error ? error.message : "unknown");
+    return new Response("Unavailable", { status: 503, headers: { "cache-control": "no-store", "retry-after": "300" } });
+  }
   try {
     const body = await loadOwnerFeed(owner, { now: new Date(), name: FEED_NAME });
     return new Response(body, {

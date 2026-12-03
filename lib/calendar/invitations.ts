@@ -286,16 +286,47 @@ export async function deliverInvitation(inv: Invitation, method: ItipMethod, rec
   return report;
 }
 
+/** A send is not started with less than this left before the caller's deadline. */
+export const MIN_SEND_WINDOW_MS = 4_000;
+
+const SEND_DEFAULTS = { postTimeoutMs: 20_000, lookupTimeoutMs: 5_000, reconcileBudgetMs: 10_000, maxRetryAfterWaitMs: 5_000 };
+
+/**
+ * Send options that fit one send inside `leftMs`. A send is at most two POSTs,
+ * each followed by at most one record lookup or one 429 wait (oasisMailSendRaw),
+ * so a quarter each keeps the whole send inside the time left. Shorter waits
+ * only make an "unknown" outcome likelier, which is held and finished later
+ * with the same key, never sent twice. Pure.
+ */
+export function boundedSendOptions(options: OasisMailSendOptions | undefined, leftMs: number): OasisMailSendOptions {
+  const quarter = Math.max(1, Math.floor(leftMs / 4));
+  const cap = (given: number | undefined, dflt: number) => Math.min(given ?? dflt, quarter);
+  return {
+    ...options,
+    postTimeoutMs: cap(options?.postTimeoutMs, SEND_DEFAULTS.postTimeoutMs),
+    lookupTimeoutMs: cap(options?.lookupTimeoutMs, SEND_DEFAULTS.lookupTimeoutMs),
+    reconcileBudgetMs: cap(options?.reconcileBudgetMs, SEND_DEFAULTS.reconcileBudgetMs),
+    maxRetryAfterWaitMs: cap(options?.maxRetryAfterWaitMs, SEND_DEFAULTS.maxRetryAfterWaitMs),
+  };
+}
+
 /**
  * Finishes sends a run could not settle: "retry" (certainly not sent) and
  * "unknown"/"sending" still inside OASIS Mail's 24-hour key memory, always
  * with the SAME key, so none can become a second email. A send for a SEQUENCE
  * the invitation has moved past is left alone (the newer change has its own).
+ * With `deadline` (epoch ms) no send starts with less than MIN_SEND_WINDOW_MS
+ * left and each one is fitted into the time left (boundedSendOptions); what is
+ * not reached (`deferred`) waits for the next run, still with the same key.
  */
-export async function reconcileInvitationSends(deps: DeliveryDeps & { limit?: number }): Promise<{ considered: number; settled: number; errors: string[] }> {
+export async function reconcileInvitationSends(deps: DeliveryDeps & { limit?: number; deadline?: number }): Promise<{ considered: number; settled: number; errors: string[]; deferred?: number }> {
   const nowOf = deps.now ?? (() => new Date());
   const now = nowOf();
-  const out = { considered: 0, settled: 0, errors: [] as string[] };
+  const out: { considered: number; settled: number; errors: string[]; deferred?: number } = { considered: 0, settled: 0, errors: [] };
+  const deadline = typeof deps.deadline === "number" && Number.isFinite(deps.deadline) ? deps.deadline : null;
+  const left = () => (deadline === null ? Number.POSITIVE_INFINITY : deadline - nowOf().getTime());
+  // No time to send anything: nothing is looked at (the caller skips this step then).
+  if (left() < MIN_SEND_WINDOW_MS) return out;
   let rows: Array<Record<string, unknown>>;
   try {
     rows = (await getTursoClient().execute({
@@ -312,12 +343,18 @@ export async function reconcileInvitationSends(deps: DeliveryDeps & { limit?: nu
   } catch (error) {
     storageFailure(error);
   }
-  for (const row of rows) {
+  for (const [i, row] of rows.entries()) {
+    const remaining = left();
+    if (remaining < MIN_SEND_WINDOW_MS) {
+      out.deferred = rows.length - i;
+      break;
+    }
     out.considered++;
     try {
       const inv = await loadInvitation(String(row.invitation_id));
       if (!inv || inv.sequence !== Number(row.sequence)) continue;
-      const report = await deliverInvitation(inv, String(row.method) === "CANCEL" ? "CANCEL" : "REQUEST", [String(row.recipient)], deps);
+      const sendDeps = deadline === null ? deps : { ...deps, sendOptions: boundedSendOptions(deps.sendOptions, remaining) };
+      const report = await deliverInvitation(inv, String(row.method) === "CANCEL" ? "CANCEL" : "REQUEST", [String(row.recipient)], sendDeps);
       if (report.sent.length || report.alreadySent.length || report.refused.length) out.settled++;
     } catch (error) {
       out.errors.push(error instanceof Error ? error.message.slice(0, 120) : "reconcile_failed");

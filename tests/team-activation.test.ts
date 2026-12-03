@@ -177,7 +177,7 @@ async function personLevelDeactivation(): Promise<void> {
   process.env.TURSO_DB_PATH = dbFile;
 
   const { WEBDEV_TENANT_ID } = await import("../lib/oasis-tenant");
-  const { getTenantMembers, getOasisSalesRepRoster } = await import("../lib/team");
+  const { getTenantMembers, getOasisSalesRepRoster, removeMember } = await import("../lib/team");
   const { activationErrorStatus, deactivateMember, previewDeactivation, reactivateMember } = await import(
     "../lib/team-activation"
   );
@@ -382,6 +382,23 @@ async function personLevelDeactivation(): Promise<void> {
   assert.deepEqual(preview.leads, { pool: 1, board: 1, keep: 1 });
   assert.equal(preview.unpaidCommissions, 2, "accrued + approved across both logins; paid is not unpaid");
 
+  // Phone-feed links (lib/calendar/feed-tokens.ts). Every deactivation above ran
+  // with no feed table at all: no table, no links, nothing refused. From here on
+  // the table exists, with live links for both of the person's logins, one of
+  // theirs in another workspace and one of the founder's here.
+  await db.executeMultiple(readFileSync(join(__dirname, "..", "database/turso/bravo__265_calendar_feed_tokens.sql"), "utf8"));
+  const feedLink = (id: string, tenant: string, user: string) =>
+    db.execute({
+      sql: "INSERT INTO calendar_feed_tokens (id, tenant_id, user_id, token_hash, token_enc, created_at) VALUES (?, ?, ?, ?, 'enc', '2026-12-01T00:00:00.000Z')",
+      args: [id, tenant, user, `hash-${id}`],
+    });
+  const feedLinkLive = async (id: string) =>
+    (await db.execute({ sql: "SELECT revoked_at FROM calendar_feed_tokens WHERE id = ?", args: [id] })).rows[0]?.revoked_at == null;
+  await feedLink("feed-a", WEBDEV_TENANT_ID, "auth-a");
+  await feedLink("feed-b", WEBDEV_TENANT_ID, "auth-b");
+  await feedLink("feed-a-elsewhere", OTHER_TENANT, "auth-a");
+  await feedLink("feed-founder", WEBDEV_TENANT_ID, "auth-founder");
+
   // 6d. Deactivate through ONE row: both rows go inactive, both logins banned.
   const result = await deactivateMember({
     tenantId: WEBDEV_TENANT_ID,
@@ -402,6 +419,10 @@ async function personLevelDeactivation(): Promise<void> {
     assert.equal(state.bannedUntil, DEACTIVATION_BAN_UNTIL, `${id} must be banned`);
     assert.equal(state.sessionVersion, 1, `${id}'s open sessions must be killed`);
   }
+  assert.equal(await feedLinkLive("feed-a"), false, "the person's phone-feed link here stops working");
+  assert.equal(await feedLinkLive("feed-b"), false, "for every login of the person");
+  assert.equal(await feedLinkLive("feed-a-elsewhere"), true, "another workspace's link is that workspace's business");
+  assert.equal(await feedLinkLive("feed-founder"), true, "nobody else's link is touched");
   assert.equal(await leadOwner("lead-a-cold"), null, "login A's unworked prospect loses its owner");
   assert.equal(await leadOwner("lead-b-warm"), null, "login B's warm lead is unassigned on the board");
   assert.equal(await leadOwner("lead-b-won"), "auth-b", "a won lead keeps its owner for history");
@@ -423,6 +444,7 @@ async function personLevelDeactivation(): Promise<void> {
     [...(JSON.parse(String(audit[0].after)) as { profile_ids: string[] }).profile_ids].sort(),
     ["p-dup-a", "p-dup-b"],
   );
+  assert.equal((JSON.parse(String(audit[0].after)) as { calendar_feed_links_revoked: number }).calendar_feed_links_revoked, 2);
 
   // 6e. Reactivate restores both rows and lifts both of OUR bans.
   const back = await reactivateMember({ tenantId: WEBDEV_TENANT_ID, targetProfileId: "p-dup-b", actor });
@@ -524,6 +546,18 @@ async function personLevelDeactivation(): Promise<void> {
   assert.equal(await profileState("p-i-1p"), null, "P's own row comes back");
   assert.equal((await loginState("auth-ip")).bannedUntil, null, "P can sign in again");
   assert.equal((await loginState("auth-ib")).bannedUntil, null, "B's login was never touched");
+
+  // 7. Removal (lib/team.ts removeMember) ends the person's phone-feed links in
+  // this workspace too, unless another active row still makes them a member.
+  await profile({ id: "p-rm", auth: "auth-rm", email: "rm@oasisai.work" });
+  await feedLink("feed-rm", WEBDEV_TENANT_ID, "auth-rm");
+  await removeMember({ tenantId: WEBDEV_TENANT_ID, targetProfileId: "p-rm", actor });
+  assert.equal(await feedLinkLive("feed-rm"), false, "a removed member's link stops working");
+  await profile({ id: "p-rm2-old", auth: "auth-rm2", email: "rm2@oasisai.work" });
+  await profile({ id: "p-rm2-live", auth: "auth-rm2", email: "rm2@oasisai.work" });
+  await feedLink("feed-rm2", WEBDEV_TENANT_ID, "auth-rm2");
+  await removeMember({ tenantId: WEBDEV_TENANT_ID, targetProfileId: "p-rm2-old", actor });
+  assert.equal(await feedLinkLive("feed-rm2"), true, "still a member through another active row: the link stays");
 
   db.close();
 }

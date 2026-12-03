@@ -15,6 +15,7 @@
 
 import "server-only";
 import { createHash, randomBytes, randomUUID } from "node:crypto";
+import { exactSwitchOn } from "@/lib/env-switch";
 import { decryptField, encryptField } from "@/lib/field-encryption";
 import { getTursoClient } from "@/lib/turso";
 import type { Owner } from "./store";
@@ -27,8 +28,9 @@ const LAST_USED_GRANULARITY_MS = 10 * 60_000;
 
 type Env = Record<string, string | undefined>;
 
+/** On only for exactly "on" (spaces around it forgiven, case not); any other value but "off" is logged once as ignored. */
 export function calendarFeedEnabled(env: Env = process.env): boolean {
-  return (env[CALENDAR_FEED_ENV] ?? "").trim().toLowerCase() === CALENDAR_FEED_ON;
+  return exactSwitchOn(env, CALENDAR_FEED_ENV, CALENDAR_FEED_ON, ["off"]);
 }
 
 export class FeedTokenError extends Error {
@@ -141,8 +143,30 @@ export async function revokeFeedToken(owner: Owner, now: Date = new Date()): Pro
 }
 
 /**
+ * Membership ended (deactivated or removed): every live link these logins hold
+ * in this workspace stops working, whatever the switch says, because a link
+ * issued while it was on would come back with it. No table yet = no links:
+ * nothing to revoke. Any other storage failure throws (FeedTokenError).
+ */
+export async function revokeMemberFeedTokens(tenantId: string, userIds: readonly string[], now: Date = new Date()): Promise<{ revoked: number }> {
+  const ids = [...new Set(userIds.filter((id) => typeof id === "string" && id))];
+  if (!tenantId || !ids.length) return { revoked: 0 };
+  try {
+    const result = await getTursoClient().execute({
+      sql: `UPDATE calendar_feed_tokens SET revoked_at = ? WHERE tenant_id = ? AND user_id IN (${ids.map(() => "?").join(",")}) AND revoked_at IS NULL`,
+      args: [now.toISOString(), tenantId, ...ids],
+    });
+    return { revoked: result.rowsAffected };
+  } catch (error) {
+    const msg = error instanceof Error ? error.message : String(error);
+    if (/no such table/i.test(msg)) return { revoked: 0 };
+    storageFailure(error);
+  }
+}
+
+/**
  * The owner a feed request's secret belongs to, or null (wrong shape, unknown,
- * or revoked). Notes the use at most every ten minutes; a failure to note it
+ * or revoked). The route also checks the owner is still an active member. Notes the use at most every ten minutes; a failure to note it
  * never refuses the read.
  */
 export async function resolveFeedSecret(secret: unknown, now: Date = new Date()): Promise<Owner | null> {

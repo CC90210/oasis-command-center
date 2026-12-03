@@ -6,7 +6,9 @@
  *      revoke, malformed secrets refused before any query;
  *   2. the public route: 404 for everything while OASIS_CALENDAR_FEED is off;
  *      when on, the owner's Schedule as text/calendar, never another owner's,
- *      404 for unknown or revoked links, ".ics" accepted, no caching;
+ *      404 for unknown or revoked links, ".ics" accepted, no caching; 404 once
+ *      the owner is deactivated or removed (checked on every request), 503 when
+ *      the roster cannot be read; membership end revokes the person's links;
  *   3. the import: mapping rules on synthetic events shaped like the real
  *      export (Toronto/Berlin zones, weekday series, transparent, declined,
  *      cancelled, an unsupported rule), the cutoff, the dry run writing
@@ -37,6 +39,16 @@ async function main() {
   const feedMigration = readFileSync(join(root, "database/turso/bravo__265_calendar_feed_tokens.sql"), "utf8");
   await raw.executeMultiple(feedMigration);
   await raw.executeMultiple(feedMigration); // additive and re-runnable
+  // The roster the feed route checks on every request (lib/team memberStanding).
+  await raw.executeMultiple(`
+    CREATE TABLE user_profiles (id TEXT PRIMARY KEY, auth_user_id TEXT, email TEXT, tenant_id TEXT,
+      team_role TEXT, is_owner INTEGER DEFAULT 0, admin_access INTEGER DEFAULT 0, full_name TEXT,
+      display_name TEXT, invited_by TEXT, joined_at TEXT, manager_user_id TEXT,
+      deactivated_at TEXT, deactivated_by TEXT, deactivation_reason TEXT);
+    INSERT INTO user_profiles (id, auth_user_id, email, tenant_id, team_role, joined_at) VALUES
+      ('p-cc', 'user-cc', 'cc@example.test', 'tenant-oasis', 'owner', '2026-01-01T00:00:00Z'),
+      ('p-other', 'user-other', 'other@example.test', 'tenant-oasis', 'member', '2026-01-01T00:00:00Z');
+  `);
 
   const tokens = await import("../lib/calendar/feed-tokens");
   const store = await import("../lib/calendar/store");
@@ -106,6 +118,31 @@ async function main() {
   await tokens.revokeFeedToken(cc);
   assert.equal((await get(second.secret)).status, 404, "a revoked link is dead");
   assert.deepEqual(await tokens.revokeFeedToken(cc), { revoked: 0 }, "revoking twice is harmless");
+
+  // A link outlives nobody's membership (2026-12-03 review): checked on every
+  // request, whether or not the revoke at deactivation/removal ran.
+  assert.equal((await get(otherLink.secret)).status, 200);
+  await raw.execute("UPDATE user_profiles SET deactivated_at = '2026-12-03T12:00:00Z' WHERE id = 'p-other'");
+  assert.equal((await get(otherLink.secret)).status, 404, "a deactivated member's link answers 404");
+  await raw.execute("UPDATE user_profiles SET deactivated_at = NULL, tenant_id = NULL WHERE id = 'p-other'");
+  assert.equal((await get(otherLink.secret)).status, 404, "so does a removed member's");
+  await raw.execute("UPDATE user_profiles SET tenant_id = 'tenant-oasis' WHERE id = 'p-other'");
+  assert.equal((await get(otherLink.secret)).status, 200, "an active member's link works");
+  await raw.execute("ALTER TABLE user_profiles RENAME TO user_profiles_offline");
+  const unreadable = await get(otherLink.secret);
+  await raw.execute("ALTER TABLE user_profiles_offline RENAME TO user_profiles");
+  assert.equal(unreadable.status, 503, "an unreadable roster never serves the feed");
+  assert.match(unreadable.headers.get("cache-control") ?? "", /no-store/);
+  // Membership end revokes every live link of the person in that workspace, and only there.
+  const elsewhere = await tokens.rotateFeedToken({ tenantId: "tenant-elsewhere", userId: "user-other" });
+  assert.deepEqual(await tokens.revokeMemberFeedTokens("tenant-oasis", ["user-other", "user-other"]), { revoked: 1 });
+  assert.equal(await tokens.resolveFeedSecret(otherLink.secret), null);
+  assert.deepEqual(await tokens.resolveFeedSecret(elsewhere.secret), { tenantId: "tenant-elsewhere", userId: "user-other" }, "another workspace's link is not touched");
+  assert.deepEqual(await tokens.revokeMemberFeedTokens("tenant-oasis", ["user-other"]), { revoked: 0 }, "idempotent");
+  assert.deepEqual(await tokens.revokeMemberFeedTokens("tenant-oasis", []), { revoked: 0 });
+  await raw.execute("ALTER TABLE calendar_feed_tokens RENAME TO calendar_feed_tokens_offline");
+  assert.deepEqual(await tokens.revokeMemberFeedTokens("tenant-oasis", ["user-cc"]), { revoked: 0 }, "no feed table yet: no links to revoke");
+  await raw.execute("ALTER TABLE calendar_feed_tokens_offline RENAME TO calendar_feed_tokens");
   delete process.env.OASIS_CALENDAR_FEED;
 
   // 3. The Google import.
