@@ -101,10 +101,13 @@ or none, changes nothing.
 | `OASIS_CALENDAR_ORGANIZER_NAME` | Optional display name on invitations (default `OASIS AI Solutions`) |
 
 `POST /api/internal/booking/test-invite` (signed like the DM setter's routes,
-with `BOOKING_AGENT_SECRET_BEA`) sends ONE test invitation through the real
-path to an address you choose, then updates or cancels it, reads the reply
-(`poll-replies`) and reports `status`. It needs no switch, only `OASIS_MAIL_TOKEN`
-and migration `bravo__266`. The route's header describes the body.
+with `BOOKING_AGENT_SECRET_BEA`; `scripts/calendar-test-invite.mjs` signs for you)
+sends ONE test invitation through the real path to an `@oasisai.work` or
+`@olivet.faith` address (at most 5 emails a day), answers with the outcome and
+OASIS Mail's Sent uid, and can then update or cancel it, read the reply
+(`poll-replies`) and report `status`. It refuses while `OASIS_MAIL_TRANSPORT` is
+not `oasis-mail`, never needs the calendar switch, and needs migrations
+`bravo__266` (and `bravo__267` for replies). The route's header describes the body.
 
 Importing the Google Calendar export into the Schedule is a script, dry run by
 default: `node --conditions=react-server --import tsx scripts/import-google-calendar.ts --file <export.json>`,
