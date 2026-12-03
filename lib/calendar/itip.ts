@@ -9,7 +9,7 @@
  *     and is incremented for every reschedule and for the cancellation
  *     (RFC 5546 §2.1.4: a change to DTSTART/DTEND/STATUS MUST increment it);
  *   - DTSTAMP is the instant the object was created (UTC);
- *   - ORGANIZER is the mailbox replies must reach (conaugh@oasisai.work);
+ *   - ORGANIZER is the mailbox replies must reach (CC's, on OASIS Mail);
  *     each ATTENDEE carries ROLE, PARTSTAT and RSVP=TRUE so Gmail, Outlook and
  *     Apple show Accept / Decline;
  *   - a reschedule asks again: every attendee's PARTSTAT goes back to

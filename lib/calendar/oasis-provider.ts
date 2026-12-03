@@ -20,7 +20,7 @@
  *
  * A booking needs an Oasis Meet room here (Google could fall back to Google
  * Meet; we have nothing to fall back to), and the organizer must be a mailbox
- * OASIS Mail serves (conaugh@oasisai.work), so replies come back to it.
+ * OASIS Mail serves (CC's own), so replies come back to it.
  */
 
 import "server-only";

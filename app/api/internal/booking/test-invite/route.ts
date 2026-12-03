@@ -18,7 +18,7 @@
  * LIMITS: the address must be @oasisai.work or @olivet.faith (422 otherwise);
  * one recipient per call; at most 5 test emails a day (429).
  *
- * BODY: {"action": "...", "to": "someone@oasisai.work", "testId": "..."}
+ * BODY: {"action": "...", "to": "support@oasisai.work", "testId": "..."}
  *   request       (default) a NEW test invitation, exactly one email. With a
  *                 testId already used, nothing new is sent: the answer reports
  *                 the first send (a safe retry).
