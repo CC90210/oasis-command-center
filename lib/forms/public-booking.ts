@@ -23,6 +23,13 @@ import {
 } from "@/lib/booking/hours";
 import { scheduleBusyIntervals } from "@/lib/booking/schedule-busy";
 import {
+  bookingCalendarDryRun,
+  compareSlotStarts,
+  effectiveBookingCalendarProvider,
+  listAppointmentBusy,
+  type BookingCalendarProvider,
+} from "@/lib/booking/calendar-provider";
+import {
   bookingRoster,
   hostIdentities,
   loadBookingSettings,
@@ -426,6 +433,12 @@ export type PublicBookingAvailabilityDeps = {
   roster?: (tenantId: string) => Promise<MemberRow[]>;
   listGoogleBusy?: typeof listGoogleCalendarBusy;
   listScheduleEvents?: (owner: Owner, range: { timeMin: number; timeMax: number }) => Promise<EventRecord[]>;
+  /** Booked calls from our own appointments table (the "oasis" provider's busy time). */
+  listAppointmentBusy?: (tenantId: string, hostUserId: string, range: { timeMin: number; timeMax: number }) => Promise<BusyInterval[]>;
+  /** Defaults: the switches (lib/booking/calendar-provider.ts). */
+  provider?: BookingCalendarProvider;
+  dryRun?: boolean;
+  log?: (message: string, detail: Record<string, unknown>) => void;
 };
 
 const DAY_MS = 24 * 60 * 60_000;
@@ -502,26 +515,51 @@ export async function loadPublicBookingAvailability(
   const { timeMin, timeMax } = bookingReadWindow(settings, now, durationMinutes);
   const listGoogleBusy = deps.listGoogleBusy ?? listGoogleCalendarBusy;
   const listScheduleEvents = deps.listScheduleEvents ?? scheduleEventsOf;
+  const listAppointments = deps.listAppointmentBusy ?? listAppointmentBusy;
+  // Which calendar's busy time decides (Google free/busy, or our own booked
+  // appointments), and whether the other one is computed beside it to log the
+  // differences (BOOKING_CALENDAR_DRY_RUN). The Schedule counts either way.
+  const provider = deps.provider ?? effectiveBookingCalendarProvider();
+  const dryRun = deps.dryRun ?? bookingCalendarDryRun();
+  const log = deps.log ?? ((message: string, detail: Record<string, unknown>) => console.info(message, detail));
   const busyByHost = new Map<string, HostBusy>();
+  const otherByHost = new Map<string, HostBusy>();
+  const googleBusy = async (host: PublicBookingHost): Promise<BusyInterval[]> => {
+    const google = await listGoogleBusy({
+      tenantId: input.tenantId,
+      organizerUserId: host.userId,
+      expectedOrganizerEmail: host.email,
+      timeMin: new Date(timeMin).toISOString(),
+      timeMax: new Date(timeMax).toISOString(),
+    });
+    return google
+      .map((item) => ({ start: Date.parse(item.start), end: Date.parse(item.end) }))
+      .filter((item) => Number.isFinite(item.start) && Number.isFinite(item.end) && item.end > item.start);
+  };
+  const oasisBusy = (host: PublicBookingHost): Promise<BusyInterval[]> => listAppointments(input.tenantId, host.userId, { timeMin, timeMax });
+  const sideOf = (which: BookingCalendarProvider) => (which === "google" ? googleBusy : oasisBusy);
   await Promise.all(settings.hosts.map(async (configured, index) => {
     const host = hosts[index];
+    // The dry run's other side never fails this read: settled at once, compared later.
+    const other = dryRun && host
+      ? sideOf(provider === "google" ? "oasis" : "google")(host).then(
+          (busy) => ({ ok: true as const, busy }),
+          (error: unknown) => ({ ok: false as const, error }),
+        )
+      : null;
     try {
       if (!host) throw new Error("booking_host_not_on_roster");
-      const [google, schedule] = await Promise.all([
-        listGoogleBusy({
-          tenantId: input.tenantId,
-          organizerUserId: host.userId,
-          expectedOrganizerEmail: host.email,
-          timeMin: new Date(timeMin).toISOString(),
-          timeMax: new Date(timeMax).toISOString(),
-        }),
+      const [own, schedule] = await Promise.all([
+        sideOf(provider)(host),
         listScheduleEvents({ tenantId: input.tenantId, userId: host.userId }, { timeMin, timeMax }),
       ]);
-      const busy: BusyInterval[] = google
-        .map((item) => ({ start: Date.parse(item.start), end: Date.parse(item.end) }))
-        .filter((item) => Number.isFinite(item.start) && Number.isFinite(item.end) && item.end > item.start);
-      busy.push(...scheduleBusyIntervals(schedule, timeMin, timeMax, settings.timeZone));
-      busyByHost.set(configured.userId, busy);
+      const scheduleBusy = scheduleBusyIntervals(schedule, timeMin, timeMax, settings.timeZone);
+      busyByHost.set(configured.userId, [...own, ...scheduleBusy]);
+      if (other) {
+        const settled = await other;
+        otherByHost.set(configured.userId, settled.ok ? [...settled.busy, ...scheduleBusy] : "unavailable");
+        if (!settled.ok) log("[booking.calendar-dry-run] other side unreadable", { provider, userId: configured.userId, error: settled.error instanceof Error ? settled.error.message.slice(0, 200) : "unknown" });
+      }
     } catch (error) {
       if (configured.role === "organizer") throw error;
       // An attendee who is no longer on the live roster, or has not connected
@@ -536,11 +574,32 @@ export async function loadPublicBookingAvailability(
         error: error instanceof Error ? error.message : String(error),
       });
       busyByHost.set(configured.userId, absent ? "absent" : "unavailable");
+      otherByHost.set(configured.userId, absent ? "absent" : "unavailable");
     }
   }));
 
   const byId = new Map(hosts.flatMap((host) => (host ? [[host.userId, host] as const] : [])));
-  return computeOpenSlots({ settings, now, durationMinutes, busyByHost }).map((slot) => ({
+  const open = computeOpenSlots({ settings, now, durationMinutes, busyByHost });
+  if (dryRun) {
+    try {
+      const otherOpen = computeOpenSlots({ settings, now, durationMinutes, busyByHost: otherByHost });
+      const diff = compareSlotStarts(open.map((slot) => slot.start), otherOpen.map((slot) => slot.start));
+      // Slot instants and counts only: never a name, an address or an event.
+      log("[booking.calendar-dry-run]", {
+        tenantId: input.tenantId,
+        serving: provider,
+        compared: provider === "google" ? "oasis" : "google",
+        servingSlots: open.length,
+        comparedSlots: otherOpen.length,
+        same: diff.onlySelected.length === 0 && diff.onlyOther.length === 0,
+        onlyServing: diff.onlySelected.slice(0, 20),
+        onlyCompared: diff.onlyOther.slice(0, 20),
+      });
+    } catch (error) {
+      log("[booking.calendar-dry-run] comparison failed", { error: error instanceof Error ? error.message.slice(0, 200) : "unknown" });
+    }
+  }
+  return open.map((slot) => ({
     start: slot.start,
     hosts: slot.hostIds.flatMap((id) => {
       const host = byId.get(id);

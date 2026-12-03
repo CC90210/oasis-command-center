@@ -86,13 +86,32 @@ only to recognise the Worker's own sign-ins. The health run reports
 | `OASIS_MAIL_TOKEN` | Worker secret: OASIS Mail's service token `occ` (scopes `send` + `read`, mailboxes `conaugh@` and `support@`; env store key `OASIS_MAIL_OCC_TOKEN`) |
 | `OASIS_MAIL_URL` | Optional origin for the HTTPS route when the `OASIS_MAIL` service binding (in `wrangler.jsonc`) is missing; default `https://mail.oasisai.work` |
 
-`POST /api/internal/booking/test-invite` sends ONE test calendar invitation
-(iCalendar REQUEST, from `conaugh@`) through OASIS Mail to an `@oasisai.work` or
-`@olivet.faith` address you choose, at most 5 a day, and answers with the
-outcome and OASIS Mail's Sent uid. It is signed like the DM setter's routes
-(`BOOKING_AGENT_SECRET_BEA`; `scripts/calendar-test-invite.mjs` signs for you),
-refuses while `OASIS_MAIL_TRANSPORT` is not `oasis-mail`, and needs migration
-`bravo__266` (not applied by its PR).
+### OASIS Calendar (our own calendar of record, replacing Google Calendar)
+
+The Schedule (`lib/calendar`, migration 186) is the calendar of record. Each
+switch below is off unless it says exactly what the table says; any other value,
+or none, changes nothing.
+
+| Variable | Notes |
+|---|---|
+| `OASIS_CALENDAR_FEED` | Exactly `on`: the phone feed. Each person can make a private, revocable subscription link to their Schedule in Schedule settings › Phone calendar (`GET /api/calendar/feed/<secret>.ics`, `lib/calendar/feed-tokens.ts`). Needs migration `bravo__265` and `BRAVO_FIELD_ENCRYPTION_KEY` (the link is kept encrypted so it can be shown again). Off: every link answers 404 and the settings section is hidden; links made while it was on come back when it is turned on again |
+
+| `BOOKING_CALENDAR_PROVIDER` | Exactly `oasis`: new bookings become our own invitations instead of Google Calendar events. Each is an iCalendar REQUEST email from `conaugh@` through OASIS Mail, with SEQUENCE bumped and the email re-sent on a reschedule, and METHOD:CANCEL on a cancellation (`lib/calendar/oasis-provider.ts`). /book's free time then comes from the Schedule plus booked appointments, not Google free/busy, and clients' Accept/Decline are read back from `conaugh@` by the reminders cron (`lib/calendar/replies.ts`). **Takes effect only together with `OASIS_MAIL_TRANSPORT=oasis-mail`**; until then bookings stay on Google. A booking keeps the provider it was made with: changes and RSVP reads route by its event id, so flipping either way is safe. Needs migration `bravo__266` |
+| `BOOKING_CALENDAR_DRY_RUN` | Exactly `on`: /book computes free time both ways on every read, serves the provider in effect, and logs `[booking.calendar-dry-run]` with the slots only one side offers (slot times and counts only). A failure on the compared side never affects /book |
+| `OASIS_CALENDAR_ORGANIZER_NAME` | Optional display name on invitations (default `OASIS AI Solutions`) |
+
+`POST /api/internal/booking/test-invite` (signed like the DM setter's routes,
+with `BOOKING_AGENT_SECRET_BEA`; `scripts/calendar-test-invite.mjs` signs for you)
+sends ONE test invitation through the real path to an `@oasisai.work` or
+`@olivet.faith` address (at most 5 emails a day), answers with the outcome and
+OASIS Mail's Sent uid, and can then update or cancel it, read the reply
+(`poll-replies`) and report `status`. It refuses while `OASIS_MAIL_TRANSPORT` is
+not `oasis-mail`, never needs the calendar switch, and needs migrations
+`bravo__266` (and `bravo__267` for replies). The route's header describes the body.
+
+Importing the Google Calendar export into the Schedule is a script, dry run by
+default: `node --conditions=react-server --import tsx scripts/import-google-calendar.ts --file <export.json>`,
+then the same with `--apply` (idempotent; see the script's header).
 
 `NEXT_PUBLIC_SUPABASE_URL` and `NEXT_PUBLIC_SUPABASE_ANON_KEY` are auto-derived
 from the `BRAVO_*` variants in [next.config.js](next.config.js); set them

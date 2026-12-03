@@ -770,14 +770,14 @@ function assertFounderMeetingEventIdentity(
   if (event.description !== expected.description && !legacy) fail("description");
 }
 
-function eventTitle(durationMinutes: number, offerLabel: string, businessName?: string): string {
+export function eventTitle(durationMinutes: number, offerLabel: string, businessName?: string): string {
   const business = businessName?.trim();
   return business
     ? `OASIS ${durationMinutes}-minute ${offerLabel} \u2014 ${business}`
     : `OASIS ${durationMinutes}-minute ${offerLabel}`;
 }
 
-function publicEventDescription(
+export function publicEventDescription(
   durationMinutes: number,
   offerLabel: string,
   clientAgenda?: string,
@@ -803,7 +803,7 @@ type FounderMeetingInvitee = { email: string; displayName?: string };
  * central ops inbox. First occurrence wins, so an opener who is also the host,
  * or the CC address that matches any invitee/organizer, is never doubled.
  */
-function founderMeetingInviteList(args: {
+export function founderMeetingInviteList(args: {
   clientEmail: string;
   clientName?: string;
   hostAttendeeEmail?: string;

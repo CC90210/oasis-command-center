@@ -1,6 +1,8 @@
 import "server-only";
 import { getTursoClient } from "@/lib/turso";
-import { readGoogleFounderMeetingResponse, type FounderMeetingAttendeeResponse, type ReadFounderMeetingResponseInput } from "@/lib/integrations/google-calendar";
+import type { FounderMeetingAttendeeResponse, ReadFounderMeetingResponseInput } from "@/lib/integrations/google-calendar";
+// Reads Google for a Google booking and our own invitation for an OASIS one, by the booking's event id.
+import { routedReadFounderMeetingResponse } from "@/lib/booking/calendar-provider";
 
 export type DeclineCheckAppointment = {
   id: string; tenant_id: string; revision?: number; scheduled_for?: string;
@@ -76,7 +78,7 @@ export async function readInviteDecision(
   try {
     if (a.google_event_id && a.assigned_to && a.organizer_email_snapshot && a.client_email_snapshot) {
       const answer = await Promise.race([
-        (options.read ?? readGoogleFounderMeetingResponse)({ tenantId: a.tenant_id, hostUserId: a.assigned_to,
+        (options.read ?? routedReadFounderMeetingResponse)({ tenantId: a.tenant_id, hostUserId: a.assigned_to,
           eventId: a.google_event_id, expectedOrganizerEmail: a.organizer_email_snapshot, attendeeEmail: a.client_email_snapshot }),
         new Promise<"timeout">((resolve) => { timer = setTimeout(() => resolve("timeout"), options.budgetMs ?? RSVP_READ_BUDGET_MS); }),
       ]);

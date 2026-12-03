@@ -19,6 +19,10 @@ import { RETIRED_TENANT_ID_LIST } from "@/lib/tenant/retired";
 import { countSegments } from "@/lib/sms-segments";
 import { leadStillWaiting, meetingHeldAfterAll, recoverFounderMeetings, watchFounderMeetings, type WatchResult } from "@/lib/booking/meeting-watch";
 import { declineCheckForRun, type DeclineCheckAppointment, type InviteDecision } from "@/lib/booking/lead-declined";
+import { effectiveBookingCalendarProvider } from "@/lib/booking/calendar-provider";
+import { pollInvitationReplies, type ReplyPollResult } from "@/lib/calendar/replies";
+import { hasOpenInvitations, reconcileInvitationSends } from "@/lib/calendar/invitations";
+import { resolveOasisMailClient } from "@/lib/email/oasis-mail";
 import { pipelineLeadUrl } from "@/lib/forms/lead-link";
 import { SITE_ORIGIN } from "@/lib/marketing/routes";
 import { clipText } from "@/lib/notify/telegram-format";
@@ -1238,6 +1242,25 @@ async function handle(req: NextRequest) {
     }
   }
   if (watch.errors.length) console.error("[founder-meeting-reminders] meeting watch degraded", watch.errors);
+  // Clients' Accept / Decline to OASIS invitations, read from conaugh@ on OASIS
+  // Mail before any reminder goes out, so a decline that just arrived stops this
+  // run's reminders (lib/calendar/replies.ts). While bookings are OASIS
+  // invitations, and for as long as any OASIS invitation is still ahead (a
+  // booking keeps its provider after a switch back to Google). The same pass
+  // finishes invitation emails whose outcome was unknown, with the same key.
+  let calendarReplies: ReplyPollResult | { skipped: string } = { skipped: "no_oasis_invitations" };
+  let invitationSends: Awaited<ReturnType<typeof reconcileInvitationSends>> | null = null;
+  if (effectiveBookingCalendarProvider() === "oasis" || (await hasOpenInvitations(new Date()))) {
+    const mail = await resolveOasisMailClient();
+    if (mail.ok) {
+      calendarReplies = await pollInvitationReplies({ client: mail.client, maxMessages: 100 });
+      invitationSends = await reconcileInvitationSends({ client: mail.client }).catch((error: unknown) => ({ considered: 0, settled: 0, errors: [error instanceof Error ? error.message.slice(0, 120) : "reconcile_failed"] }));
+    } else {
+      calendarReplies = { ok: false, error: `oasis_mail_${mail.reason}`, scanned: 0, replies: 0, applied: 0, cursor: null };
+    }
+    if ("ok" in calendarReplies && !calendarReplies.ok) console.error("[founder-meeting-reminders] calendar replies degraded", calendarReplies.error);
+    if (invitationSends?.errors.length) console.error("[founder-meeting-reminders] invitation sends degraded", invitationSends.errors);
+  }
   // The due cutoff is taken AFTER the watcher, so what it just queued (a "lead
   // is waiting" note, a rebook link) goes out in this same run (Codex review).
   const dueBy = new Date().toISOString();
@@ -1336,6 +1359,8 @@ async function handle(req: NextRequest) {
     reconciliation,
     backfill,
     meeting_watch: watch,
+    calendar_replies: calendarReplies,
+    invitation_sends: invitationSends,
     tracking_reconciled: tracked,
     tracking_failed: trackingFailures,
     claimed: processed,
