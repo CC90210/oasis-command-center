@@ -86,6 +86,14 @@ only to recognise the Worker's own sign-ins. The health run reports
 | `OASIS_MAIL_TOKEN` | Worker secret: OASIS Mail's service token `occ` (scopes `send` + `read`, mailboxes `conaugh@` and `support@`; env store key `OASIS_MAIL_OCC_TOKEN`) |
 | `OASIS_MAIL_URL` | Optional origin for the HTTPS route when the `OASIS_MAIL` service binding (in `wrangler.jsonc`) is missing; default `https://mail.oasisai.work` |
 
+`POST /api/internal/booking/test-invite` sends ONE test calendar invitation
+(iCalendar REQUEST, from `conaugh@`) through OASIS Mail to an `@oasisai.work` or
+`@olivet.faith` address you choose, at most 5 a day, and answers with the
+outcome and OASIS Mail's Sent uid. It is signed like the DM setter's routes
+(`BOOKING_AGENT_SECRET_BEA`; `scripts/calendar-test-invite.mjs` signs for you),
+refuses while `OASIS_MAIL_TRANSPORT` is not `oasis-mail`, and needs migration
+`bravo__266` (not applied by its PR).
+
 `NEXT_PUBLIC_SUPABASE_URL` and `NEXT_PUBLIC_SUPABASE_ANON_KEY` are auto-derived
 from the `BRAVO_*` variants in [next.config.js](next.config.js); set them
 explicitly only if you want different values for browser vs server.
