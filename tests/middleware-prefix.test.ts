@@ -261,6 +261,7 @@ for (const agent of [
   "/api/internal/booking/slots",
   "/api/internal/booking/offers",
   "/api/internal/booking/book",
+  "/api/internal/booking/schedule",
 ]) {
   assert.equal(isPublic(agent), true, `${agent} is HMAC-gated inside its route and MUST bypass session middleware`);
 }

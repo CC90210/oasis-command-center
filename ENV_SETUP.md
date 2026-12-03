@@ -109,6 +109,12 @@ OASIS Mail's Sent uid, and can then update or cancel it, read the reply
 not `oasis-mail`, never needs the calendar switch, and needs migrations
 `bravo__266` (and `bravo__267` for replies). The route's header describes the body.
 
+`POST /api/internal/booking/schedule` (signed the same way, `BOOKING_AGENT_SECRET_BEA`) is Bravo's calendar: list,
+create and delete events on the booking organizer's own Schedule (his "Meetings" calendar), each new event with its
+own Oasis Meet room when asked (`lib/booking/agent-schedule.ts`). Bravo uses it instead of Google Calendar once
+`BRAVO_CALENDAR_PROVIDER=oasis` is set in BEA's env store. Guests are recorded, never emailed; delete removes only
+events this route made. It needs no switch here: it works as soon as it is deployed.
+
 Importing the Google Calendar export into the Schedule is a script, dry run by
 default: `node --conditions=react-server --import tsx scripts/import-google-calendar.ts --file <export.json>`,
 then the same with `--apply` (idempotent; see the script's header).
