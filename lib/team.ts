@@ -5,6 +5,7 @@ import { adminGetUser } from "@/lib/turso-auth-admin";
 import { dbError } from "@/lib/db-error";
 import { dbBool } from "@/lib/db-bool";
 import { resolveActiveProfileForUser } from "@/lib/active-profile-resolver";
+import { revokeMemberFeedTokens } from "@/lib/calendar/feed-tokens";
 import {
   finalizeInviteProfile,
   inviteTenantSlug,
@@ -782,4 +783,22 @@ export async function removeMember(args: {
     .update({ tenant_id: null, team_role: "member" })
     .eq("id", args.targetProfileId);
   if (error) throw dbError("removeMember", error);
+
+  // Their phone-feed links in this workspace end with the membership
+  // (lib/calendar/feed-tokens.ts), unless another active row still makes them
+  // a member. An unreadable standing ends them too: a person still here can
+  // issue a new link. The removal has already happened and cannot be retried
+  // from here, so a failed revoke is logged, not thrown; the feed route
+  // refuses a non-member's link on every request regardless.
+  const authUserId = typeof target.auth_user_id === "string" ? target.auth_user_id : "";
+  if (authUserId) {
+    const stillMember = await memberStanding(args.tenantId, authUserId)
+      .then((s) => s.standing === "active")
+      .catch(() => false);
+    if (!stillMember) {
+      await revokeMemberFeedTokens(args.tenantId, [authUserId]).catch((revokeError: unknown) => {
+        console.error("[team] removeMember: phone-feed link revoke failed", revokeError instanceof Error ? revokeError.message : "unknown");
+      });
+    }
+  }
 }

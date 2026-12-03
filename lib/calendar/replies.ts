@@ -2,13 +2,16 @@
  * Attendees' answers (RFC 5546 REPLY) to our invitations, read from the
  * organizer's mailbox on OASIS Mail and applied to the invitation.
  *
- * HOW. A cursor per mailbox (calendar_reply_cursor.last_uid); each run lists the
- * messages above it (uid ascending, mailbox ALL = everything but spam and
- * trash), skips our own sent mail and anything too large to be a reply, reads
- * the rest (at most REPLY_MAX_BYTES each) and looks for a text/calendar or .ics
- * part whose METHOD is REPLY. The cursor moves past every message looked at,
- * and stops BEFORE one that could not be read, so it is retried next run.
- * The first run starts from the mailbox's newest uid: history is not replayed.
+ * HOW. A cursor per mailbox (calendar_reply_cursor_v2: last_uid and the
+ * mailbox's uidvalidity, bravo__268); each run checks the uidvalidity (GET
+ * status), lists the messages above the cursor (uid ascending, mailbox ALL =
+ * everything but spam and trash), skips our own sent mail and anything too
+ * large to be a reply, reads the rest (at most REPLY_MAX_BYTES each) and looks
+ * for a text/calendar or .ics part whose METHOD is REPLY. The cursor moves past
+ * every message looked at, and stops BEFORE one that could not be read, so it
+ * is retried next run. The first run starts from the mailbox's newest uid:
+ * history is not replayed. If the uids are ever renumbered (uidvalidity
+ * changes), the cursor starts again by time, not by the old uid (syncCursor).
  *
  * WHAT IS TRUSTED. A reply changes an answer only when:
  *   - its UID is one of our invitations and the replying ATTENDEE is on it;
@@ -91,70 +94,178 @@ export type ReplyPollResult = {
   replies: number;
   applied: number;
   cursor: number | null;
+  /** Stopped at the caller's deadline with messages still to read; the next run goes on from the cursor. */
+  partial?: boolean;
+  /** The mailbox's uids were renumbered (uidvalidity changed) and the cursor started again at startUid. */
+  reset?: { from: number; to: number; startUid: number };
 };
 
-async function readCursor(identity: string): Promise<number | null> {
-  const result = await getTursoClient().execute({ sql: "SELECT last_uid FROM calendar_reply_cursor WHERE identity = ?", args: [identity] });
-  const row = result.rows[0] as Record<string, unknown> | undefined;
-  return row ? Number(row.last_uid) : null;
+/** No OASIS Mail call starts with less than this left before the caller's deadline. */
+export const REPLY_MIN_CALL_MS = 1_000;
+/**
+ * After a renumbering the cursor starts again below the first message received
+ * this long before it last moved. Reading a message twice is harmless (an
+ * applied answer reads back as stale_dtstamp); missing a Decline is not.
+ */
+export const REPLY_REWIND_MS = 60 * 60_000;
+const STATUS_TIMEOUT_MS = 10_000;
+const LIST_TIMEOUT_MS = 15_000;
+const RAW_TIMEOUT_MS = 15_000;
+
+/**
+ * The cursor (calendar_reply_cursor_v2, bravo__268): the last uid looked at AND
+ * the uidvalidity it belongs to, since a uid means nothing across a renumbering.
+ * uidValidity null = not known yet (a cursor carried over from bravo__267, or a
+ * mailbox that did not say).
+ */
+type Cursor = { lastUid: number; uidValidity: number | null; updatedAt: string };
+
+function knownUidValidity(value: unknown): number | null {
+  const n = value == null ? Number.NaN : Number(value);
+  return Number.isInteger(n) && n > 0 ? n : null;
 }
 
-async function writeCursor(identity: string, uid: number, now: Date): Promise<void> {
+async function readCursor(identity: string): Promise<Cursor | null> {
+  const result = await getTursoClient().execute({
+    sql: "SELECT last_uid, uid_validity, updated_at FROM calendar_reply_cursor_v2 WHERE identity = ?",
+    args: [identity],
+  });
+  const row = result.rows[0] as Record<string, unknown> | undefined;
+  return row ? { lastUid: Number(row.last_uid), uidValidity: knownUidValidity(row.uid_validity), updatedAt: String(row.updated_at ?? "") } : null;
+}
+
+/** Creates the cursor unless one exists; returns what is stored. */
+async function createCursor(identity: string, uid: number, uidValidity: number | null, now: Date): Promise<Cursor> {
   await getTursoClient().execute({
-    sql: `INSERT INTO calendar_reply_cursor (identity, last_uid, updated_at) VALUES (?, ?, ?)
-          ON CONFLICT(identity) DO UPDATE SET last_uid = excluded.last_uid, updated_at = excluded.updated_at
-          WHERE calendar_reply_cursor.last_uid < excluded.last_uid`,
-    args: [identity, uid, now.toISOString()],
+    sql: `INSERT INTO calendar_reply_cursor_v2 (identity, uid_validity, last_uid, updated_at) VALUES (?, ?, ?, ?)
+          ON CONFLICT(identity) DO NOTHING`,
+    args: [identity, uidValidity, uid, now.toISOString()],
+  });
+  return (await readCursor(identity)) ?? { lastUid: uid, uidValidity, updatedAt: now.toISOString() };
+}
+
+/** Forward only, and only within the numbering the run started with. */
+async function advanceCursor(identity: string, uid: number, uidValidity: number | null, now: Date): Promise<void> {
+  await getTursoClient().execute({
+    sql: `UPDATE calendar_reply_cursor_v2 SET last_uid = ?, updated_at = ?
+           WHERE identity = ? AND last_uid < ? AND uid_validity IS ?`,
+    args: [uid, now.toISOString(), identity, uid, uidValidity],
   });
 }
 
 /** Starts the cursor at the mailbox's newest message if it has none yet (so a test reply arriving next is read). */
 export async function ensureReplyCursor(client: OasisMailClient, identity = REPLY_IDENTITY, now = new Date()): Promise<number | null> {
   const existing = await readCursor(identity);
-  if (existing !== null) return existing;
+  if (existing) return existing.lastUid;
   const status = await oasisMailStatus(client, identity);
   if (!status.ok) return null;
-  await writeCursor(identity, status.uidMax, now);
-  return status.uidMax;
+  return (await createCursor(identity, status.uidMax, knownUidValidity(status.uidValidity), now)).lastUid;
 }
 
-async function record(identity: string, uid: number, index: number, fields: { invitationId?: string | null; attendee?: string | null; partstat?: string | null; sequence?: number | null; outcome: string }, now: Date): Promise<boolean> {
+type CursorSync =
+  | { ok: true; cursor: Cursor; uidMax: number; reset?: ReplyPollResult["reset"] }
+  | { ok: false; error: string };
+
+/**
+ * The cursor this run reads from, checked against the mailbox's uidvalidity
+ * (GET status). None yet: the newest message, so history is not replayed.
+ * Same numbering, or not known: unchanged (a carried-over cursor adopts the
+ * mailbox's value). Renumbered: the old uid points nowhere, so the cursor
+ * starts again just below the first message received since REPLY_REWIND_MS
+ * before it last moved (since_ms), an answer that arrived meanwhile is still
+ * read, and the change is logged once (the stored value then matches).
+ */
+async function syncCursor(client: OasisMailClient, identity: string, now: Date, timeoutMs: (dflt: number) => number): Promise<CursorSync> {
+  const status = await oasisMailStatus(client, identity, { timeoutMs: timeoutMs(STATUS_TIMEOUT_MS) });
+  if (!status.ok) return { ok: false, error: `status_${status.reason}` };
+  const current = knownUidValidity(status.uidValidity);
+  const stored = await readCursor(identity);
+  if (!stored) return { ok: true, cursor: await createCursor(identity, status.uidMax, current, now), uidMax: status.uidMax };
+  if (current === null || stored.uidValidity === current) return { ok: true, cursor: stored, uidMax: status.uidMax };
+  if (stored.uidValidity === null) {
+    await getTursoClient().execute({
+      sql: "UPDATE calendar_reply_cursor_v2 SET uid_validity = ? WHERE identity = ? AND uid_validity IS NULL",
+      args: [current, identity],
+    });
+    const adopted = await readCursor(identity);
+    if (!adopted || adopted.uidValidity !== current) return { ok: false, error: "reply_cursor_changed" };
+    return { ok: true, cursor: adopted, uidMax: status.uidMax };
+  }
+  const movedAt = Date.parse(stored.updatedAt);
+  const sinceMs = Math.max(0, (Number.isFinite(movedAt) ? Math.min(movedAt, now.getTime()) : now.getTime()) - REPLY_REWIND_MS);
+  const first = await oasisMailListMessages(client, identity, { mailbox: "ALL", sinceMs, limit: 1, uidsOnly: true }, { timeoutMs: timeoutMs(LIST_TIMEOUT_MS) });
+  if (!first.ok) return { ok: false, error: `rewind_list_${first.reason}` };
+  const startUid = first.messages.length ? Math.max(0, Math.min(...first.messages.map((m) => m.uid)) - 1) : status.uidMax;
+  const restarted = await getTursoClient().execute({
+    sql: `UPDATE calendar_reply_cursor_v2 SET last_uid = ?, uid_validity = ?, updated_at = ?
+           WHERE identity = ? AND uid_validity = ? AND last_uid = ?`,
+    args: [startUid, current, now.toISOString(), identity, stored.uidValidity, stored.lastUid],
+  });
+  if (restarted.rowsAffected !== 1) return { ok: false, error: "reply_cursor_changed" };
+  const reset = { from: stored.uidValidity, to: current, startUid };
+  console.warn("[calendar.replies] mailbox uids renumbered (uidvalidity changed): reply cursor restarted by time", { ...reset, previousUid: stored.lastUid, sinceMs });
+  return { ok: true, cursor: { lastUid: startUid, uidValidity: current, updatedAt: now.toISOString() }, uidMax: status.uidMax, reset };
+}
+
+async function record(identity: string, uidValidity: number | null, uid: number, index: number, fields: { invitationId?: string | null; attendee?: string | null; partstat?: string | null; sequence?: number | null; outcome: string }, now: Date): Promise<boolean> {
   const result = await getTursoClient().execute({
     sql: `INSERT INTO calendar_invitation_replies (id, identity, message_uid, invitation_id, attendee_email, partstat, reply_sequence, outcome, received_at)
           VALUES (?,?,?,?,?,?,?,?,?) ON CONFLICT(id) DO NOTHING`,
-    args: [`${identity}:${uid}:${index}`, identity, uid, fields.invitationId ?? null, fields.attendee ?? null, fields.partstat ?? null, fields.sequence ?? null, fields.outcome, now.toISOString()],
+    // The uidvalidity is part of the key: after a renumbering a new message may reuse an old uid.
+    args: [`${identity}:v${uidValidity ?? 0}:${uid}:${index}`, identity, uid, fields.invitationId ?? null, fields.attendee ?? null, fields.partstat ?? null, fields.sequence ?? null, fields.outcome, now.toISOString()],
   });
   return result.rowsAffected === 1;
 }
 
-/** One pass over the new messages. Never throws: { ok:false, error } on a failure, cursor kept. */
+/**
+ * One pass over the new messages. Never throws: { ok:false, error } on a
+ * failure, cursor kept. With `deadline` (epoch ms), every OASIS Mail call is
+ * cut off at it and none starts with less than REPLY_MIN_CALL_MS left; a run
+ * that stops there keeps what it read (partial) and fails only if it read
+ * nothing at all (no_time_left), so a starved reader shows up as a failure.
+ */
 export async function pollInvitationReplies(deps: {
   client: OasisMailClient;
   identity?: string;
   now?: () => Date;
   maxMessages?: number;
   parse?: (bytes: Uint8Array) => Promise<ParsedMail>;
+  deadline?: number;
 }): Promise<ReplyPollResult> {
   const identity = (deps.identity ?? REPLY_IDENTITY).toLowerCase();
   const nowOf = deps.now ?? (() => new Date());
   const parse = deps.parse ?? parseMailForReplies;
   const result: ReplyPollResult = { ok: true, scanned: 0, replies: 0, applied: 0, cursor: null };
+  const deadline = typeof deps.deadline === "number" && Number.isFinite(deps.deadline) ? deps.deadline : null;
+  const left = () => (deadline === null ? Number.POSITIVE_INFINITY : deadline - nowOf().getTime());
+  const timeoutMs = (dflt: number) => Math.max(1, Math.min(dflt, left()));
+  const outOfTime = (): ReplyPollResult =>
+    result.scanned > 0 ? { ...result, partial: true } : { ...result, ok: false, partial: true, error: "no_time_left" };
   try {
-    let cursor = await ensureReplyCursor(deps.client, identity, nowOf());
-    if (cursor === null) return { ...result, ok: false, error: "reply_cursor_unavailable" };
+    if (left() < REPLY_MIN_CALL_MS) return outOfTime();
+    const sync = await syncCursor(deps.client, identity, nowOf(), timeoutMs);
+    if (!sync.ok) return { ...result, ok: false, error: sync.error };
+    if (sync.reset) result.reset = sync.reset;
+    const uidValidity = sync.cursor.uidValidity;
+    let cursor = sync.cursor.lastUid;
     result.cursor = cursor;
+    // Nothing above the cursor in the mailbox: no list call needed.
+    if (sync.uidMax <= cursor) return result;
     const max = Math.max(1, Math.min(500, deps.maxMessages ?? 100));
     while (result.scanned < max) {
-      const page = await oasisMailListMessages(deps.client, identity, { mailbox: "ALL", uidMin: cursor + 1, limit: Math.min(PAGE, max - result.scanned) });
+      if (left() < REPLY_MIN_CALL_MS) return outOfTime();
+      const page = await oasisMailListMessages(deps.client, identity, { mailbox: "ALL", uidMin: cursor + 1, limit: Math.min(PAGE, max - result.scanned) }, { timeoutMs: timeoutMs(LIST_TIMEOUT_MS) });
       if (!page.ok) return { ...result, ok: false, error: `list_${page.reason}` };
-      const items = page.messages.filter((m) => m.uid > cursor!).sort((a, b) => a.uid - b.uid);
+      const items = page.messages.filter((m) => m.uid > cursor).sort((a, b) => a.uid - b.uid);
       if (!items.length) break;
       for (const item of items) {
-        result.scanned++;
         const own = item.labels.some((l) => l.toUpperCase() === "SENT") || item.from.toLowerCase().includes(`<${identity}>`) || item.from.trim().toLowerCase() === identity;
+        const wanted = !own && item.size > 0 && item.size <= REPLY_MAX_BYTES;
+        if (wanted && left() < REPLY_MIN_CALL_MS) return outOfTime();
+        result.scanned++;
         // A message read again (after a failed run) is harmless: an applied answer reads back as stale_dtstamp.
-        if (!own && item.size > 0 && item.size <= REPLY_MAX_BYTES) {
-          const raw = await oasisMailRaw(deps.client, identity, item.uid, { maxBytes: REPLY_MAX_BYTES });
+        if (wanted) {
+          const raw = await oasisMailRaw(deps.client, identity, item.uid, { maxBytes: REPLY_MAX_BYTES, timeoutMs: timeoutMs(RAW_TIMEOUT_MS) });
           // Unreadable now: stop here so this message is read next run.
           if (!raw.ok) return { ...result, ok: false, error: `raw_${raw.reason}` };
           const mail = await parse(raw.bytes);
@@ -165,14 +276,14 @@ export async function pollInvitationReplies(deps: {
             const now = nowOf();
             const inv = await loadInvitationByUid(reply.uid);
             const base = { invitationId: inv?.id ?? null, attendee: reply.attendee, partstat: reply.partstat, sequence: reply.sequence };
-            if (!inv) await record(identity, item.uid, index++, { ...base, outcome: "unknown_uid" }, now);
-            else if (!mail.authOk) await record(identity, item.uid, index++, { ...base, outcome: "unauthenticated" }, now);
-            else if (mail.from !== reply.attendee) await record(identity, item.uid, index++, { ...base, outcome: "sender_not_attendee" }, now);
+            if (!inv) await record(identity, uidValidity, item.uid, index++, { ...base, outcome: "unknown_uid" }, now);
+            else if (!mail.authOk) await record(identity, uidValidity, item.uid, index++, { ...base, outcome: "unauthenticated" }, now);
+            else if (mail.from !== reply.attendee) await record(identity, uidValidity, item.uid, index++, { ...base, outcome: "sender_not_attendee" }, now);
             else {
               const decision = decideReply(inv, reply);
-              if (!decision.apply) await record(identity, item.uid, index++, { ...base, outcome: decision.outcome }, now);
+              if (!decision.apply) await record(identity, uidValidity, item.uid, index++, { ...base, outcome: decision.outcome }, now);
               else if (await saveInvitation(inv, { ...inv, attendees: decision.attendees }, now)) {
-                await record(identity, item.uid, index++, { ...base, outcome: "applied" }, now);
+                await record(identity, uidValidity, item.uid, index++, { ...base, outcome: "applied" }, now);
                 result.applied++;
               } else {
                 // Changed under us (a reschedule or another reply): next run re-reads this message.
@@ -182,7 +293,7 @@ export async function pollInvitationReplies(deps: {
           }
         }
         cursor = item.uid;
-        await writeCursor(identity, cursor, nowOf());
+        await advanceCursor(identity, cursor, uidValidity, nowOf());
         result.cursor = cursor;
         if (result.scanned >= max) break;
       }

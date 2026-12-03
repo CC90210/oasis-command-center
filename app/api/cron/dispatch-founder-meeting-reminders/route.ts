@@ -19,10 +19,7 @@ import { RETIRED_TENANT_ID_LIST } from "@/lib/tenant/retired";
 import { countSegments } from "@/lib/sms-segments";
 import { leadStillWaiting, meetingHeldAfterAll, recoverFounderMeetings, watchFounderMeetings, type WatchResult } from "@/lib/booking/meeting-watch";
 import { declineCheckForRun, type DeclineCheckAppointment, type InviteDecision } from "@/lib/booking/lead-declined";
-import { effectiveBookingCalendarProvider } from "@/lib/booking/calendar-provider";
-import { pollInvitationReplies, type ReplyPollResult } from "@/lib/calendar/replies";
-import { hasOpenInvitations, reconcileInvitationSends } from "@/lib/calendar/invitations";
-import { resolveOasisMailClient } from "@/lib/email/oasis-mail";
+import { runCalendarMailPass } from "@/lib/calendar/mail-pass";
 import { pipelineLeadUrl } from "@/lib/forms/lead-link";
 import { SITE_ORIGIN } from "@/lib/marketing/routes";
 import { clipText } from "@/lib/notify/telegram-format";
@@ -980,8 +977,10 @@ async function processRow(
 /**
  * One deadline for the whole run, inside the route's 60-second maxDuration
  * (Codex review r15). The live watch gets a capped share and must leave room
- * for the sends; the history pass only uses what is left before reporting, so
- * the failure alerts and the health row always get written.
+ * for the sends; so must the calendar pass after it (OASIS invitations: done by
+ * runDeadline - RESERVED_FOR_SENDS_MS, lib/calendar/mail-pass.ts); the history
+ * pass only uses what is left before reporting, so the failure alerts and the
+ * health row always get written.
  */
 const RUN_DEADLINE_MS = 45_000;
 const LIVE_WATCH_MAX_MS = 15_000;
@@ -1244,23 +1243,14 @@ async function handle(req: NextRequest) {
   if (watch.errors.length) console.error("[founder-meeting-reminders] meeting watch degraded", watch.errors);
   // Clients' Accept / Decline to OASIS invitations, read from conaugh@ on OASIS
   // Mail before any reminder goes out, so a decline that just arrived stops this
-  // run's reminders (lib/calendar/replies.ts). While bookings are OASIS
-  // invitations, and for as long as any OASIS invitation is still ahead (a
-  // booking keeps its provider after a switch back to Google). The same pass
-  // finishes invitation emails whose outcome was unknown, with the same key.
-  let calendarReplies: ReplyPollResult | { skipped: string } = { skipped: "no_oasis_invitations" };
-  let invitationSends: Awaited<ReturnType<typeof reconcileInvitationSends>> | null = null;
-  if (effectiveBookingCalendarProvider() === "oasis" || (await hasOpenInvitations(new Date()))) {
-    const mail = await resolveOasisMailClient();
-    if (mail.ok) {
-      calendarReplies = await pollInvitationReplies({ client: mail.client, maxMessages: 100 });
-      invitationSends = await reconcileInvitationSends({ client: mail.client }).catch((error: unknown) => ({ considered: 0, settled: 0, errors: [error instanceof Error ? error.message.slice(0, 120) : "reconcile_failed"] }));
-    } else {
-      calendarReplies = { ok: false, error: `oasis_mail_${mail.reason}`, scanned: 0, replies: 0, applied: 0, cursor: null };
-    }
-    if ("ok" in calendarReplies && !calendarReplies.ok) console.error("[founder-meeting-reminders] calendar replies degraded", calendarReplies.error);
-    if (invitationSends?.errors.length) console.error("[founder-meeting-reminders] invitation sends degraded", invitationSends.errors);
-  }
+  // run's reminders; the same pass finishes invitation emails whose outcome was
+  // unknown, with the same key (lib/calendar/mail-pass.ts: only while OASIS
+  // invitations are in play). It must leave the sends their reserved time
+  // whatever OASIS Mail does: it gets the run deadline minus that reserve and is
+  // cut off there. A failed poll or send step counts against the run, so a dead
+  // reply reader shows in the health row instead of only in the logs.
+  const calendar = await runCalendarMailPass({ deadline: runDeadline - RESERVED_FOR_SENDS_MS });
+  if (calendar.problem) console.error("[founder-meeting-reminders] calendar degraded", calendar.problem);
   // The due cutoff is taken AFTER the watcher, so what it just queued (a "lead
   // is waiting" note, a rebook link) goes out in this same run (Codex review).
   const dueBy = new Date().toISOString();
@@ -1282,7 +1272,7 @@ async function handle(req: NextRequest) {
   let processed = 0;
   let sent = 0;
   let skipped = 0;
-  let failures = reconciliation.failed + backfill.failed + trackingFailures + (deliveryUnknown.data?.length || 0) + watch.errors.length;
+  let failures = reconciliation.failed + backfill.failed + trackingFailures + (deliveryUnknown.data?.length || 0) + watch.errors.length + calendar.failures;
   const senderPass: SenderPass = { standings: new Map(), withheld: [], quoIntake: new Map(), declined: declineCheckForRun() };
   for (const candidate of (due.data || []) as Array<{ id: string; tenant_id: string }>) {
     const attemptToken = randomUUID();
@@ -1350,7 +1340,7 @@ async function handle(req: NextRequest) {
     status: failures ? "degraded" : "healthy",
     processed,
     failed: failures,
-    error: failures ? `${failures} notification(s) failed this run` : undefined,
+    error: failures ? `${failures} notification(s) failed this run${calendar.problem ? `; calendar: ${clipText(calendar.problem, 300, "...")}` : ""}` : undefined,
   });
   return NextResponse.json({
     ok: failures === 0,
@@ -1359,8 +1349,8 @@ async function handle(req: NextRequest) {
     reconciliation,
     backfill,
     meeting_watch: watch,
-    calendar_replies: calendarReplies,
-    invitation_sends: invitationSends,
+    calendar_replies: calendar.replies,
+    invitation_sends: calendar.sends,
     tracking_reconciled: tracked,
     tracking_failed: trackingFailures,
     claimed: processed,

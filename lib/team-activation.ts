@@ -30,6 +30,7 @@ import "server-only";
 import { getServiceSupabase } from "@/lib/supabase-server";
 import { getTursoClient } from "@/lib/turso";
 import { dbBool } from "@/lib/db-bool";
+import { revokeMemberFeedTokens } from "@/lib/calendar/feed-tokens";
 import { canonicalizeTenantMembers, isTrueAdminRole, type MemberRow, type SessionContext } from "@/lib/team";
 import { releaseLeads } from "@/lib/leads/release";
 import { WEBDEV_TENANT_ID } from "@/lib/oasis-tenant";
@@ -434,6 +435,7 @@ export async function deactivateMember(args: {
   let pairingsRevoked = 0;
   let automationsDisabled = 0;
   let runsCancelled = 0;
+  let feedLinksRevoked = 0;
   if (person.authUserIds.length > 0) {
     const svc = getServiceSupabase();
     const pairings = await svc
@@ -477,6 +479,15 @@ export async function deactivateMember(args: {
       throw new ActivationError(`queued_run_cancel_failed: ${runs.error.message}`, 500);
     }
     runsCancelled = (runs.data || []).length;
+
+    // Their phone-feed links in this workspace (lib/calendar/feed-tokens.ts):
+    // a subscribed phone must stop reading the Schedule of someone who left.
+    // Same fail-closed rule; no feed table yet simply means no links.
+    try {
+      feedLinksRevoked = (await revokeMemberFeedTokens(args.tenantId, person.authUserIds, new Date(nowIso))).revoked;
+    } catch (error) {
+      throw new ActivationError(`calendar_feed_revoke_failed: ${error instanceof Error ? error.message : "unknown"}`, 500);
+    }
   }
 
   // 3. Leads.
@@ -510,6 +521,7 @@ export async function deactivateMember(args: {
     pairings_revoked: pairingsRevoked,
     automations_disabled: automationsDisabled,
     runs_cancelled: runsCancelled,
+    calendar_feed_links_revoked: feedLinksRevoked,
     leads_released: released,
     leads_unassigned_on_board: boardUnassigned,
     leads_refused: refused.length,

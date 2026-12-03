@@ -2,7 +2,8 @@
  * Which calendar a booking uses: Google (today) or our own (lib/calendar/
  * oasis-provider.ts), and the dry run that compares the two.
  *
- * THE SWITCHES (all off by default; anything but the exact value is off):
+ * THE SWITCHES (all off by default; anything but the exact value is off, and
+ * a value that is neither on nor a plain off is logged once as ignored):
  *   BOOKING_CALENDAR_PROVIDER=oasis   new bookings become OASIS invitations and
  *                                     /book's free time comes from our own data
  *                                     (the Schedule + booked appointments)
@@ -35,6 +36,7 @@ import {
   type UpdateGoogleFounderMeetingInput,
 } from "@/lib/integrations/google-calendar";
 import { oasisMailSelected } from "@/lib/email/oasis-mail";
+import { exactSwitchOn } from "@/lib/env-switch";
 import { getServiceSupabase } from "@/lib/supabase-server";
 import { isOasisCalendarEventId } from "@/lib/calendar/invitations";
 import {
@@ -51,9 +53,13 @@ export type BookingCalendarProvider = "google" | "oasis";
 
 type Env = Record<string, string | undefined>;
 
-/** What the switch asks for. */
+/**
+ * What the switch asks for: "oasis" only for exactly `oasis` (spaces around it
+ * forgiven, case not). "google" or unset is Google; any other value is Google
+ * too, with one warning in the log (lib/env-switch.ts).
+ */
 export function selectedBookingCalendarProvider(env: Env = process.env): BookingCalendarProvider {
-  return (env[BOOKING_CALENDAR_PROVIDER_ENV] ?? "").trim().toLowerCase() === "oasis" ? "oasis" : "google";
+  return exactSwitchOn(env, BOOKING_CALENDAR_PROVIDER_ENV, "oasis", ["google"]) ? "oasis" : "google";
 }
 
 /** What new bookings and /book's free time actually use: "oasis" only with OASIS Mail switched on too. */
@@ -61,8 +67,9 @@ export function effectiveBookingCalendarProvider(env: Env = process.env): Bookin
   return selectedBookingCalendarProvider(env) === "oasis" && oasisMailSelected(env) ? "oasis" : "google";
 }
 
+/** On only for exactly `on` ("off" or unset is off; anything else is off with one warning). */
 export function bookingCalendarDryRun(env: Env = process.env): boolean {
-  return (env[BOOKING_CALENDAR_DRY_RUN_ENV] ?? "").trim().toLowerCase() === "on";
+  return exactSwitchOn(env, BOOKING_CALENDAR_DRY_RUN_ENV, "on", ["off"]);
 }
 
 /** New bookings: by the switch. */
