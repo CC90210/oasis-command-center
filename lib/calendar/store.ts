@@ -71,7 +71,8 @@ function toCalendar(r: CalendarRow): CalendarRecord {
   };
 }
 
-function toEvent(r: EventRow): EventRecord {
+/** A calendar_events row as the domain record (exported for the booking agent's Schedule route). */
+export function toEvent(r: EventRow): EventRecord {
   return {
     id: String(r.id),
     calendarId: String(r.calendar_id),
