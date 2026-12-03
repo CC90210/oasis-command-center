@@ -5,14 +5,13 @@
  * agent's secret, to prove OASIS invitations on a real mailbox before any
  * client gets one.
  *
- *   BOOKING_AGENT_SECRET_BEA=... node scripts/calendar-test-invite.mjs --action request --to you@gmail.com
- *   ... --action status --to you@gmail.com
- *   ... --action poll-replies            (after you Accept / Decline in your calendar)
- *   ... --action update --to you@gmail.com
- *   ... --action cancel --to you@gmail.com
+ *   BOOKING_AGENT_SECRET_BEA=... node scripts/calendar-test-invite.mjs --action request --to support@oasisai.work
+ *   ... --action status --to support@oasisai.work --test-id <the testId it answered>
+ * (With the calendar PR also: update, cancel and poll-replies.) Only
+ * @oasisai.work and @olivet.faith addresses; OASIS_MAIL_TRANSPORT must be on.
  *
- * Options: --origin (default https://oasisai.work), --test-id (default "1";
- * use a new one to start a fresh test invitation after a cancel).
+ * Options: --origin (default https://oasisai.work), --test-id (omit for a new
+ * test invitation; repeat one to retry it safely or to ask its status).
  * Prints the endpoint's JSON answer. The secret is read from the environment
  * and never printed.
  */
@@ -29,7 +28,8 @@ if (secret.length < 32) {
   process.exit(2);
 }
 const origin = arg("origin", "https://oasisai.work").replace(/\/+$/, "");
-const body = JSON.stringify({ action: arg("action", "status"), to: arg("to", ""), testId: arg("test-id", "1") });
+const testId = arg("test-id", "");
+const body = JSON.stringify({ action: arg("action", "request"), to: arg("to", ""), ...(testId ? { testId } : {}) });
 const ts = String(Math.floor(Date.now() / 1000));
 const signature = createHmac("sha256", secret).update(`${ts}.${body}`).digest("hex");
 const res = await fetch(`${origin}/api/internal/booking/test-invite`, {
