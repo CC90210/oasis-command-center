@@ -4,7 +4,7 @@
  *
  * DELIVERY goes only through lib/email/oasis-mail.ts (the Command Center's one
  * OASIS Mail client): POST /send-raw, one message per recipient, from the
- * organizer's own mailbox (conaugh@oasisai.work), so the Sent copy is in CC's
+ * organizer's own mailbox (CC's, on OASIS Mail), so the Sent copy is in his
  * mailbox. Every message carries an Idempotency-Key derived from (invitation,
  * SEQUENCE, method, recipient) - never from the bytes - and the same key is
  * the primary key of calendar_invitation_sends:
