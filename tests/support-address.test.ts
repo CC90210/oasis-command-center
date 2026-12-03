@@ -93,6 +93,8 @@ const IDENTITY_FILES: Record<string, string> = {
   "lib/email/brands.ts": "the OASIS SALES mailbox default when OASIS_MAIL_FROM is unset; support mail never uses it",
   "lib/email/cloudflare-mail.ts":
     "CC's own mailbox as the Cloudflare EMAIL binding's second allowed sender (wrangler.jsonc): mail to leads that leaves as CC (the AI-audit confirmation, the funnel welcome) and the Reply-To of automatic replies; support mail still leaves from support@",
+  "lib/email/support-mailbox.ts":
+    "the one mailbox that can log in for support@ once support@ is its alias (SUPPORT_ALIAS_OWNER): a login identity, never a published contact; support mail still says support@ and answers to it",
   "lib/founders-finances/access.ts": "the finance allowlist: CC's login owns his personal books",
   "lib/founders-marketing-core.ts": 'maps CC\'s login to the author name "CC" in the founders\' marketing portal',
   "lib/integrations/google-calendar.ts": "founder-audit invites copy CC by default (GOOGLE_FOUNDER_MEETING_CC_EMAIL)",
