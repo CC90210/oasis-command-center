@@ -132,8 +132,12 @@ function text(value: unknown, max: number): string | null {
   return clean.length <= max ? clean : null;
 }
 
+/** An instant with its offset (Z or ±hh:mm), as the Schedule stores them. A wall time without one is refused:
+ * Date.parse would read it in the server's zone (UTC on Workers) and move the event by hours without a word. */
+const INSTANT = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(:\d{2}(\.\d{1,3})?)?(Z|[+-]\d{2}:\d{2})$/;
+
 function instant(value: unknown): number | null {
-  if (typeof value !== "string" || !/^\d{4}-\d{2}-\d{2}T/.test(value)) return null;
+  if (typeof value !== "string" || !INSTANT.test(value)) return null;
   const ms = Date.parse(value);
   return Number.isFinite(ms) ? ms : null;
 }
@@ -171,7 +175,9 @@ async function create(body: Record<string, unknown>, owner: ScheduleOwner, deps:
   const end = instant(body.end);
   if (start === null) return bookingAgentRefuse(422, "invalid_payload", { field: "start" });
   if (end === null || end <= start || end - start > SCHEDULE_EVENT_MAX_HOURS * 3_600_000) return bookingAgentRefuse(422, "invalid_payload", { field: "end" });
-  const zone = text(body.time_zone, 64) || "America/Toronto";
+  const zoneText = body.time_zone === undefined ? "" : text(body.time_zone, 64);
+  if (zoneText === null) return bookingAgentRefuse(422, "invalid_payload", { field: "time_zone" });
+  const zone = zoneText || "America/Toronto";
   if (!validZone(zone)) return bookingAgentRefuse(422, "invalid_payload", { field: "time_zone" });
   const description = text(body.description, 3000);
   if (description === null) return bookingAgentRefuse(422, "invalid_payload", { field: "description" });
@@ -273,6 +279,9 @@ async function remove(body: Record<string, unknown>, owner: ScheduleOwner, deps:
   const found = await deps.findBravoEvent(owner, id);
   if (!found) return bookingAgentJson(200, { ok: true, deleted: false });
   const roomRemoved = found.roomId ? await removeRoom(deps, owner, found.roomId) : null;
+  // The event row is the only link to its room: while the room (and any recording) cannot be removed, the event
+  // stays, so a retry can finish the job instead of leaving a room nobody can find.
+  if (roomRemoved === false) return bookingAgentRefuse(503, "meet_room_not_removed");
   const deleted = await deps.deleteBravoEvent(owner, id);
   return bookingAgentJson(200, { ok: true, deleted, room_removed: roomRemoved });
 }

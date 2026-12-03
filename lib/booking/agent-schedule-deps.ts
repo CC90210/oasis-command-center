@@ -23,8 +23,10 @@ async function organizerSchedule(tenantId: string): Promise<ScheduleOwner> {
   return { tenantId, userId: organizer.userId, calendarId: calendar.id };
 }
 
-export function liveAgentScheduleDeps(): AgentScheduleDeps {
-  const db = getServiceSupabase();
+export function liveAgentScheduleDeps(
+  db: ReturnType<typeof getServiceSupabase> = getServiceSupabase(),
+  meetRooms: AgentScheduleDeps["meetRooms"] = bookingMeetRoomDeps().meetRooms,
+): AgentScheduleDeps {
   return {
     env: process.env,
     now: () => new Date(),
@@ -47,7 +49,8 @@ export function liveAgentScheduleDeps(): AgentScheduleDeps {
     insertBravoEvent: async (row) => {
       const { error } = await db.from("calendar_events").insert(row);
       if (!error) return "inserted";
-      if (/unique|constraint|duplicate|primary key/i.test(error.message || "")) return "conflict";
+      // Only a taken id is a conflict; a NOT NULL or CHECK failure is a real error and must say so.
+      if (/unique|primary key|duplicate/i.test(error.message || "")) return "conflict";
       throw new Error(`schedule_write_failed:${error.message}`);
     },
     deleteBravoEvent: async (owner, id) => {
@@ -61,6 +64,6 @@ export function liveAgentScheduleDeps(): AgentScheduleDeps {
       if (error) throw new Error(`schedule_write_failed:${error.message}`);
       return true;
     },
-    meetRooms: bookingMeetRoomDeps().meetRooms,
+    meetRooms,
   };
 }

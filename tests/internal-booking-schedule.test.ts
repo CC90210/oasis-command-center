@@ -26,15 +26,13 @@ const TENANT = "ef8d389e-3f15-43f2-ae00-3660f69a1452";
 const OWNER: ScheduleOwner = { tenantId: TENANT, userId: "cc", calendarId: "meetings" };
 const MEET = "https://oasisai.work/meet/abc-defg-hjk";
 
-function signed(body: unknown, opts: { secret?: string; producer?: string } = {}): Request {
+function signed(body: unknown, opts: { secret?: string; producer?: string; ts?: number; unsigned?: boolean } = {}): Request {
   const raw = JSON.stringify(body);
-  const ts = String(Math.floor(NOW.getTime() / 1000));
+  const ts = String(opts.ts ?? Math.floor(NOW.getTime() / 1000));
   const sig = createHmac("sha256", opts.secret ?? SECRET).update(`${ts}.${raw}`).digest("hex");
-  return new Request("https://oasisai.work/api/internal/booking/schedule", {
-    method: "POST",
-    headers: { "content-type": "application/json", "x-booking-producer": opts.producer ?? "bea", "x-booking-timestamp": ts, "x-booking-signature": sig },
-    body: raw,
-  });
+  const headers: Record<string, string> = { "content-type": "application/json", "x-booking-producer": opts.producer ?? "bea", "x-booking-timestamp": ts };
+  if (!opts.unsigned) headers["x-booking-signature"] = sig;
+  return new Request("https://oasisai.work/api/internal/booking/schedule", { method: "POST", headers, body: raw });
 }
 
 function event(over: Partial<EventRecord>): EventRecord {
@@ -104,7 +102,7 @@ function world(): World {
   return w;
 }
 
-async function call(w: World, body: unknown, opts?: { secret?: string; producer?: string }) {
+async function call(w: World, body: unknown, opts?: { secret?: string; producer?: string; ts?: number; unsigned?: boolean }) {
   const res = await handleAgentSchedule(signed(body, opts), w.deps);
   return { status: res.status, body: (await res.json()) as Record<string, any> };
 }
@@ -122,6 +120,11 @@ async function main() {
     assert.equal(r.status, 401);
     r = await call(w, { action: "list" }, { producer: "maven" });
     assert.equal(r.status, 401);
+    r = await call(w, { action: "list" }, { unsigned: true });
+    assert.equal(r.status, 401);
+    r = await call(w, { action: "list" }, { ts: Math.floor(NOW.getTime() / 1000) - 3600 });
+    assert.equal(r.status, 401);
+    assert.equal(r.body.error, "stale_timestamp");
     assert.equal(w.reads, 0, "nothing is read before the signature passes");
     r = await call(w, { action: "drop" });
     assert.equal(r.status, 422);
@@ -152,7 +155,7 @@ async function main() {
     r = await call(w, { action: "list", to: "2026-12-06T00:00:00.000Z", limit: 2 });
     assert.equal(r.body.events.length, 2);
     assert.equal(r.body.truncated, true);
-    for (const bad of [{ limit: 0 }, { limit: 251 }, { from: "yesterday" }, { to: "2026-12-01T00:00:00.000Z" }, { to: "2028-12-01T00:00:00.000Z" }]) {
+    for (const bad of [{ limit: 0 }, { limit: 251 }, { from: "yesterday" }, { from: "2026-12-04T00:00:00" }, { to: "2026-12-01T00:00:00.000Z" }, { to: "2028-12-01T00:00:00.000Z" }]) {
       r = await call(w, { action: "list", ...bad });
       assert.equal(r.status, 422, JSON.stringify(bad));
     }
@@ -192,6 +195,9 @@ async function main() {
       ["end", { end: "2026-12-04T18:00:00.000Z" }],
       ["end", { end: "2026-12-06T19:00:00.000Z" }],
       ["time_zone", { time_zone: "Mars/Olympus" }],
+      ["time_zone", { time_zone: 5 }],
+      ["start", { start: "2026-12-04T14:00:00" }],
+      ["end", { end: "2026-12-04T19:30:00" }],
       ["guests", { guests: ["not-an-email"] }],
       ["guests", { guests: Array.from({ length: 21 }, (_, i) => `g${i}@x.com`) }],
       ["meet", { meet: "yes" }],
@@ -254,7 +260,67 @@ async function main() {
     assert.equal(r.status, 422);
   }
 
+  // ── a room that cannot be removed keeps its event, so the delete can be retried
+  {
+    const w = world();
+    await call(w, CREATE);
+    const id = bravoScheduleEventId(TENANT, "bdc-abc");
+    w.deps.meetRooms!.remove = async () => {
+      throw new Error("recording_not_deleted");
+    };
+    const r = await call(w, { action: "delete", id });
+    assert.equal(r.status, 503);
+    assert.equal(r.body.error, "meet_room_not_removed");
+    assert.equal(w.rows.size, 1);
+  }
+
+  await liveDepsAgainstLibsql();
   console.log("internal-booking-schedule: ok");
+}
+
+/** The live deps' own queries, on a real in-memory libSQL database with the calendar_events schema. */
+async function liveDepsAgainstLibsql() {
+  const { createClient } = await import("@libsql/client");
+  const { readFileSync } = await import("node:fs");
+  const { join } = await import("node:path");
+  const { createTursoPostgrest } = await import("../lib/turso-postgrest");
+  const { liveAgentScheduleDeps } = await import("../lib/booking/agent-schedule-deps");
+  const client = createClient({ url: ":memory:" });
+  const migrations = join(__dirname, "..", "database", "turso");
+  const create = readFileSync(join(migrations, "186_calendar.turso.sql"), "utf8").match(/CREATE TABLE IF NOT EXISTS calendar_events \([\s\S]*?\);/);
+  assert.ok(create, "migration 186 defines calendar_events");
+  await client.execute(create[0]);
+  for (const column of ["lead_id", "appointment_id", "provider", "provider_event_id"]) {
+    await client.execute(`ALTER TABLE calendar_events ADD COLUMN ${column} TEXT`);
+  }
+  const deps = liveAgentScheduleDeps(createTursoPostgrest(client) as never, undefined as never);
+  const row = (id: string, over: Partial<BravoScheduleRow> = {}): BravoScheduleRow => ({
+    id, tenant_id: TENANT, user_id: "cc", calendar_id: "meetings", title: "T", description: "", location: MEET, all_day: 0,
+    start_at: "2026-12-04T19:00:00.000Z", end_at: "2026-12-04T19:30:00.000Z", time_zone: "America/Toronto", recurrence: null,
+    exdates: "[]", recurring_event_id: null, original_start: null, color: null, reminders: "[10]", guests: "[]", busy: 1,
+    lead_id: null, appointment_id: null, provider: "bravo", provider_event_id: "room9", created_at: NOW.toISOString(),
+    updated_at: NOW.toISOString(), ...over,
+  });
+  const ours = "11111111-2222-5333-a444-000000000001";
+  assert.equal(await deps.insertBravoEvent(row(ours)), "inserted");
+  assert.equal(await deps.insertBravoEvent(row(ours)), "conflict");
+  await assert.rejects(() => deps.insertBravoEvent(row("11111111-2222-5333-a444-000000000002", { start_at: null as never })), /schedule_write_failed/);
+  const found = await deps.findBravoEvent(OWNER, ours);
+  assert.equal(found?.roomId, "room9");
+  assert.equal(found?.event.location, MEET);
+  // Someone else's rows: another provider, another user, another workspace. None is found or deleted.
+  const mirror = "11111111-2222-5333-a444-000000000003";
+  await client.execute({ sql: "INSERT INTO calendar_events (id, tenant_id, user_id, calendar_id, start_at, end_at, time_zone, created_at, updated_at, provider) VALUES (?, ?, 'cc', 'meetings', '2026-12-04T19:00:00.000Z', '2026-12-04T19:30:00.000Z', 'UTC', 'x', 'x', 'google_calendar')", args: [mirror, TENANT] });
+  assert.equal(await deps.findBravoEvent(OWNER, mirror), null);
+  await deps.deleteBravoEvent(OWNER, mirror);
+  assert.equal(await deps.findBravoEvent({ ...OWNER, userId: "adon" }, ours), null);
+  assert.equal(await deps.findBravoEvent({ ...OWNER, tenantId: "other" }, ours), null);
+  await deps.deleteBravoEvent({ ...OWNER, tenantId: "other" }, ours);
+  const left = await client.execute("SELECT id FROM calendar_events ORDER BY id");
+  assert.deepEqual(left.rows.map((r) => String(r.id)), [ours, mirror]);
+  assert.equal(await deps.deleteBravoEvent(OWNER, ours), true);
+  const after = await client.execute("SELECT id FROM calendar_events ORDER BY id");
+  assert.deepEqual(after.rows.map((r) => String(r.id)), [mirror]);
 }
 
 main().catch((error) => {
