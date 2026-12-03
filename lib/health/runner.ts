@@ -29,6 +29,7 @@ import { SEO_CHECKS } from "./seo-checks";
 import { CALENDAR_CHECKS } from "./calendar-checks";
 import { WORKER_REPORTER_CHECKS } from "./worker-reporter-checks";
 import { DASHBOARD_EMAIL_CHECKS } from "./dashboard-email-checks";
+import { OASIS_MAIL_CHECKS } from "./oasis-mail-checks";
 import { DEPARTMENT_CHAT_CHECKS } from "./department-chat-checks";
 import { healthAlertStateKey } from "./alert-state-key";
 import { isRetiredTenant } from "@/lib/tenant/retired";
@@ -84,6 +85,9 @@ export const ESTATE_WIDE_CHECKS: DripCheck[] = [
   ...FORM_CHECKS.filter((c) => ESTATE_WIDE_FORM_CHECK_IDS.has(c.id)),
   // CC's Search screen: OASIS's operator chat, never the retired default lane.
   ...SEO_CHECKS.map((c): DripCheck => ({ ...c, lane: "operator" })),
+  // OASIS Mail, once OASIS's mail is switched to it (0 while it is not): the
+  // same kind of probe as SEO's, a service binding plus a token, so the same lane.
+  ...OASIS_MAIL_CHECKS.map((c): DripCheck => ({ ...c, lane: "operator" })),
 ];
 
 
