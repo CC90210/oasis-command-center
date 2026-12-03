@@ -1,8 +1,8 @@
 /**
  * Google Calendar export -> the Schedule (migration 186), for CC leaving
  * Google Workspace. The export is the Calendar API's own event JSON (one array
- * per calendar, written 2026-12-03 to OASIS-Mail-Archive\gmail-export\
- * conaugh@oasisai.work\calendar\conaugh@oasisai.work.json).
+ * per calendar, written 2026-12-03 to OASIS-Mail-Archive\gmail-export\<CC's
+ * mailbox>\calendar\<CC's mailbox>.json).
  *
  * MAPPING (googleEventToInput, pure):
  *   - timed events keep their instants (stored UTC) and their own zone; all-day
