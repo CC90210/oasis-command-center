@@ -5,6 +5,7 @@ import { X } from "lucide-react";
 import { formatTime } from "@/lib/calendar/dates";
 import { shabbatForWeekOf } from "@/lib/calendar/sun";
 import type { CalendarPrefs } from "@/lib/calendar/types";
+import { PhoneFeedSection } from "./PhoneFeedSection";
 import { useDialogFocus } from "./ui";
 
 type Props = {
@@ -160,6 +161,8 @@ export function SettingsDialog({ prefs, now, notifications, onEnableNotification
               <button type="button" className="btn" onClick={onEnableNotifications}>Turn on desktop notifications</button>
             )}
           </fieldset>
+
+          <PhoneFeedSection />
 
           {error && <p role="alert" className="rounded-md border border-status-hot/40 bg-status-hot/10 px-3 py-2 text-fg">{error}</p>}
           <div className="flex justify-end gap-2 border-t border-hairline pt-4">

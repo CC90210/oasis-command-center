@@ -86,6 +86,20 @@ only to recognise the Worker's own sign-ins. The health run reports
 | `OASIS_MAIL_TOKEN` | Worker secret: OASIS Mail's service token `occ` (scopes `send` + `read`, mailboxes `conaugh@` and `support@`; env store key `OASIS_MAIL_OCC_TOKEN`) |
 | `OASIS_MAIL_URL` | Optional origin for the HTTPS route when the `OASIS_MAIL` service binding (in `wrangler.jsonc`) is missing; default `https://mail.oasisai.work` |
 
+### OASIS Calendar (our own calendar of record, replacing Google Calendar)
+
+The Schedule (`lib/calendar`, migration 186) is the calendar of record. Each
+switch below is off unless it says exactly what the table says; any other value,
+or none, changes nothing.
+
+| Variable | Notes |
+|---|---|
+| `OASIS_CALENDAR_FEED` | Exactly `on`: the phone feed. Each person can make a private, revocable subscription link to their Schedule in Schedule settings › Phone calendar (`GET /api/calendar/feed/<secret>.ics`, `lib/calendar/feed-tokens.ts`). Needs migration `bravo__265` and `BRAVO_FIELD_ENCRYPTION_KEY` (the link is kept encrypted so it can be shown again). Off: every link answers 404 and the settings section is hidden; links made while it was on come back when it is turned on again |
+
+Importing the Google Calendar export into the Schedule is a script, dry run by
+default: `node --conditions=react-server --import tsx scripts/import-google-calendar.ts --file <export.json>`,
+then the same with `--apply` (idempotent; see the script's header).
+
 `NEXT_PUBLIC_SUPABASE_URL` and `NEXT_PUBLIC_SUPABASE_ANON_KEY` are auto-derived
 from the `BRAVO_*` variants in [next.config.js](next.config.js); set them
 explicitly only if you want different values for browser vs server.

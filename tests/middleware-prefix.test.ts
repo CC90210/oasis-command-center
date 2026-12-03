@@ -268,6 +268,15 @@ for (const notPublic of ["/api/internal/booking", "/api/internal/bookingx/book",
   assert.equal(isPublic(notPublic), false, `${notPublic} must stay session-gated: only /api/internal/booking/* is public`);
 }
 
+// The phone feed (lib/calendar/feed-tokens.ts): a phone's calendar sends no
+// session, so the secret in the path is the credential. Only the feed's
+// sub-paths are public; the Schedule's API and the link's own settings route
+// (which shows the secret) stay session-gated.
+assert.equal(isPublic("/api/calendar/feed/AbCdEfGhIjKlMnOpQrStUvWxYz0123456789_-abcde.ics"), true, "the phone feed bypasses session middleware");
+for (const notPublic of ["/api/calendar", "/api/calendar/feed", "/api/calendar/feed-token", "/api/calendar/events", "/api/calendar/feedx/abc"]) {
+  assert.equal(isPublic(notPublic), false, `${notPublic} must stay session-gated: only /api/calendar/feed/* is public`);
+}
+
 // The daemon VPS's reporter (BEA scripts/ops/vps_health_report.py) posts its two
 // always-on workers' health to one exact path, HMAC-gated inside with the
 // Worker's CRON_SECRET (lib/automations/vps-health.ts). Nothing near it is public.
