@@ -98,6 +98,8 @@ const IDENTITY_FILES: Record<string, string> = {
   "lib/founders-finances/access.ts": "the finance allowlist: CC's login owns his personal books",
   "lib/founders-marketing-core.ts": 'maps CC\'s login to the author name "CC" in the founders\' marketing portal',
   "lib/integrations/google-calendar.ts": "founder-audit invites copy CC by default (GOOGLE_FOUNDER_MEETING_CC_EMAIL)",
+  "app/api/internal/booking/test-invite/route.ts":
+    "the signed test invitation is sent as CC's own mailbox, the organizer every OASIS calendar invitation comes from, so its Sent copy is in his mailbox; it only ever goes to an oasisai.work or olivet.faith address",
   "lib/integrations/oasis-shared-gmail-send.ts": "an incident comment quoting the header CC saw on 2026-09-09",
   "lib/manifest/seeds.ts": "OASIS's own setup-readiness note: BEA's send_gateway sends OASIS sales mail as CC (operator only)",
   "lib/operator-credentials.ts": "the default operator login (CC) for the operator gate",
