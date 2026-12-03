@@ -83,7 +83,26 @@ export async function settleBy<T>(work: Promise<T>, atMs: number, fallback: () =
   }
 }
 
+/**
+ * Never throws: whatever happens in here, the cron goes on to the reminders.
+ * Nothing inside is expected to throw (each step catches its own failures);
+ * if something does, it counts once against the run and says why.
+ */
 export async function runCalendarMailPass(input: CalendarMailPassInput): Promise<CalendarMailPassResult> {
+  try {
+    return await calendarMailPass(input);
+  } catch (error) {
+    const why = message(error, "calendar_pass_failed");
+    return {
+      replies: { ok: false, error: `calendar_pass_failed: ${why}`, scanned: 0, replies: 0, applied: 0, cursor: null },
+      sends: null,
+      failures: 1,
+      problem: `calendar step threw: ${why}`,
+    };
+  }
+}
+
+async function calendarMailPass(input: CalendarMailPassInput): Promise<CalendarMailPassResult> {
   const now = input.now ?? Date.now;
   const capAt = input.deadline + (input.graceMs ?? CAP_GRACE_MS);
   if (!(await (input.shouldRun ?? oasisInvitationsInPlay)())) {

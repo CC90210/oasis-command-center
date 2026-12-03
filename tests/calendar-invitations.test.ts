@@ -644,6 +644,8 @@ async function main() {
   assert.deepEqual([failedPoll.failures, failedPoll.problem], [1, "replies list_http_503"]);
   const threw = await pass.runCalendarMailPass({ deadline: Date.now() + 20_000, shouldRun: async () => true, resolveClient: okClient, poll: (async () => fine) as never, reconcile: (async () => { throw new Error("oasis_calendar_storage_failed"); }) as never });
   assert.deepEqual([threw.failures, threw.problem], [1, "invitation sends oasis_calendar_storage_failed"]);
+  const exploded = await pass.runCalendarMailPass({ deadline: Date.now() + 20_000, shouldRun: async () => { throw new Error("boom"); } });
+  assert.deepEqual([exploded.failures, exploded.problem, exploded.sends], [1, "calendar step threw: boom", null], "the pass never throws: the reminders still go");
   const noClient = await pass.runCalendarMailPass({ deadline: Date.now() + 20_000, shouldRun: async () => true, resolveClient: async () => ({ ok: false as const, reason: "token_missing" as const }) });
   assert.deepEqual([noClient.failures, (noClient.replies as { error?: string }).error, noClient.sends], [1, "oasis_mail_token_missing", null]);
   // End to end with the real steps: OASIS Mail refusing the token fails the reply step.
