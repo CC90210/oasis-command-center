@@ -465,12 +465,14 @@ function itemFrom(v: unknown): OasisMailItem | null {
 export async function oasisMailListMessages(
   client: OasisMailClient,
   identity: string,
-  query: { mailbox?: string; sinceMs?: number; limit?: number; pageToken?: string | null; uidsOnly?: boolean },
+  query: { mailbox?: string; sinceMs?: number; uidMin?: number; limit?: number; pageToken?: string | null; uidsOnly?: boolean },
   opts: { timeoutMs?: number } = {},
 ): Promise<{ ok: true; messages: OasisMailItem[]; nextPageToken: string | null } | { ok: false; reason: string }> {
   if (!isOasisMailIdentity(identity)) return { ok: false, reason: "identity_not_served" };
   const params = new URLSearchParams({ mailbox: query.mailbox ?? "INBOX" });
   if (query.sinceMs !== undefined && Number.isFinite(query.sinceMs)) params.set("since_ms", String(Math.max(0, Math.floor(query.sinceMs))));
+  // uid_min is inclusive (INTEGRATION.md §2): a cursor reader passes its last uid + 1.
+  if (query.uidMin !== undefined && Number.isInteger(query.uidMin) && query.uidMin >= 0) params.set("uid_min", String(query.uidMin));
   params.set("limit", String(Math.min(500, Math.max(1, Math.floor(query.limit ?? 500)))));
   if (query.uidsOnly) params.set("fields", "uid");
   if (query.pageToken) params.set("page_token", query.pageToken);
@@ -487,6 +489,34 @@ export async function oasisMailListMessages(
     const messages = body.messages.map(itemFrom).filter((m): m is OasisMailItem => m !== null);
     const next = typeof body.next_page_token === "string" && body.next_page_token ? body.next_page_token : null;
     return { ok: true, messages, nextPageToken: next };
+  } catch (error) {
+    return { ok: false, reason: error instanceof OasisMailNoAnswer ? error.kind : "error" };
+  }
+}
+
+/**
+ * GET /mailboxes/{identity}/status?mailbox=ALL: the newest uid (uid_max) and the
+ * mailbox's uidvalidity, so a cursor reader can start "from now". Never throws.
+ */
+export async function oasisMailStatus(
+  client: OasisMailClient,
+  identity: string,
+  opts: { timeoutMs?: number } = {},
+): Promise<{ ok: true; uidMax: number; uidValidity: number } | { ok: false; reason: string }> {
+  if (!isOasisMailIdentity(identity)) return { ok: false, reason: "identity_not_served" };
+  try {
+    const answer = await call(client, "GET", `/mailboxes/${identity.trim().toLowerCase()}/status?mailbox=ALL`, {
+      timeoutMs: opts.timeoutMs ?? 10_000,
+    });
+    if (answer.status !== 200) {
+      const code = errorCode(answer.bytes);
+      return { ok: false, reason: `http_${answer.status}${code ? `_${code}` : ""}` };
+    }
+    const body = json(answer.bytes);
+    const uidMax = Number(body?.uid_max);
+    const uidValidity = Number(body?.uidvalidity);
+    if (!Number.isInteger(uidMax) || uidMax < 0) return { ok: false, reason: "bad_shape" };
+    return { ok: true, uidMax, uidValidity: Number.isInteger(uidValidity) ? uidValidity : 0 };
   } catch (error) {
     return { ok: false, reason: error instanceof OasisMailNoAnswer ? error.kind : "error" };
   }

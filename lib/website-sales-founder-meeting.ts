@@ -34,6 +34,11 @@ import {
   updateGoogleFounderMeeting,
   type GoogleCalendarReceipt,
 } from "@/lib/integrations/google-calendar";
+import {
+  routedCancelFounderMeeting,
+  routedCreateFounderMeeting,
+  routedUpdateFounderMeeting,
+} from "@/lib/booking/calendar-provider";
 
 type Db = ReturnType<typeof getServiceSupabase>;
 
@@ -185,9 +190,13 @@ function dependencies(
     db: overrides.db ?? getServiceSupabase(),
     auditDb: overrides.auditDb ?? getTursoClient,
     now: overrides.now ?? Date.now,
-    createCalendar: overrides.createCalendar ?? createGoogleFounderMeeting,
-    updateCalendar: overrides.updateCalendar ?? updateGoogleFounderMeeting,
-    cancelCalendar: overrides.cancelCalendar ?? cancelGoogleFounderMeeting,
+    // By default each call goes to the provider it belongs to: a new booking to
+    // the one BOOKING_CALENDAR_PROVIDER selects (Google unless switched), an
+    // existing booking to the one its event id was made with
+    // (lib/booking/calendar-provider.ts). With the switch off this is Google.
+    createCalendar: overrides.createCalendar ?? routedCreateFounderMeeting,
+    updateCalendar: overrides.updateCalendar ?? routedUpdateFounderMeeting,
+    cancelCalendar: overrides.cancelCalendar ?? routedCancelFounderMeeting,
     memberStanding: overrides.memberStanding ?? memberStanding,
     meetRooms: overrides.meetRooms,
   };
