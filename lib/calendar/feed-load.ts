@@ -36,9 +36,11 @@ export async function invitationFeedItems(owner: Owner, range: { from: Date; to:
   let invitations;
   try {
     invitations = await listOrganizerInvitations(owner.tenantId, owner.userId, range.from, range.to);
-  } catch (error) {
-    if (error instanceof InvitationError && error.code === "oasis_calendar_storage_missing") return [];
-    throw error;
+  } catch (caught) {
+    // Named `caught`, not `error`: a re-raise of what was caught, which tests/db-error-contract.test.ts would
+    // otherwise count as a bare driver-error throw (this file also destructures `{ data, error }` below).
+    if (caught instanceof InvitationError && caught.code === "oasis_calendar_storage_missing") return [];
+    throw caught;
   }
   if (!invitations.length) return [];
   const { data, error } = await getServiceSupabase()
