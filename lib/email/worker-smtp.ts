@@ -328,7 +328,7 @@ async function quit(session: Session, wire: SmtpWire): Promise<void> {
   await wire.close();
 }
 
-type Composed = { envelope: { from: string | false; to: string[] }; raw: Uint8Array; messageId: string };
+export type Composed = { envelope: { from: string | false; to: string[] }; raw: Uint8Array; messageId: string };
 
 type NodemailerLike = { createTransport(options: object): unknown };
 
@@ -339,7 +339,12 @@ async function loadNodemailer(): Promise<NodemailerLike> {
   return typeof mod.createTransport === "function" ? mod : (mod.default as NodemailerLike);
 }
 
-async function compose(message: SmtpMessage): Promise<Composed> {
+/**
+ * The message as nodemailer builds it (no network): envelope, bytes, Message-ID.
+ * Exported for lib/email/oasis-mail-transport.ts, which hands the same bytes to
+ * OASIS Mail's /send-raw.
+ */
+export async function compose(message: SmtpMessage): Promise<Composed> {
   const nodemailer = await loadNodemailer();
   const builder = nodemailer.createTransport({ streamTransport: true, buffer: true, newline: "windows" }) as {
     sendMail(message: SmtpMessage): Promise<unknown>;
@@ -419,8 +424,17 @@ export function createWireTransport(options: SmtpOptions, wireFactory: WireFacto
 /**
  * Drop-in for nodemailer.createTransport(smtpOptions): the Workers transport on
  * Cloudflare, nodemailer's own everywhere else.
+ *
+ * OASIS MAIL FIRST (2026-12-03). With OASIS_MAIL_TRANSPORT=oasis-mail, a Gmail
+ * sign-in as an OASIS mailbox with the Worker's own credential gets OASIS
+ * Mail's transport instead (lib/email/oasis-mail-transport.ts says exactly
+ * which sends move and why). Switch off, or any other mailbox: unchanged.
  */
 export async function createSmtpTransport(opts: SmtpOptions): Promise<SmtpTransport> {
+  // Imported here, not at the top: that module imports this one.
+  const { oasisMailTransportFor } = await import("./oasis-mail-transport");
+  const oasisMail = oasisMailTransportFor(opts);
+  if (oasisMail) return oasisMail;
   if (isWorkersRuntime()) return createWireTransport(opts);
   const nodemailer = await loadNodemailer();
   return nodemailer.createTransport(opts) as SmtpTransport;

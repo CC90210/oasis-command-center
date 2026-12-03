@@ -9,6 +9,13 @@
 
 import { randomUUID } from "node:crypto";
 import { mailboxBrandConflict, TENANT_ID_BRAND } from "@/lib/email/brand-for-tenant";
+import {
+  isOasisMailIdentity,
+  oasisMailSelected,
+  OASIS_MAIL_TOKEN_ENV,
+  OASIS_MAIL_TRANSPORT_ENV,
+  OASIS_MAIL_TRANSPORT_ON,
+} from "@/lib/email/oasis-mail";
 
 export const OASIS_DASHBOARD_EMAIL_SENDER_SWITCH = "OASIS_DASHBOARD_EMAIL_SENDER_FORWARD";
 export const DASHBOARD_EMAIL_CLAIM_LEASE_MS = 3 * 60_000;
@@ -182,6 +189,16 @@ export function dashboardEmailCredentialReadiness(
   }
   const conflict = mailboxBrandConflict("oasis", fromAddress);
   if (conflict) return { ready: false, reason: conflict };
+  // Switched to OASIS Mail (lib/email/oasis-mail-transport.ts): this mailbox's
+  // sends go out through it, so the drain is ready only when the Worker can
+  // authenticate to it. Claiming rows it cannot send would only fail them.
+  if (oasisMailSelected(env) && isOasisMailIdentity(fromAddress) && !(env[OASIS_MAIL_TOKEN_ENV] ?? "").trim()) {
+    return {
+      ready: false,
+      reason: `${OASIS_MAIL_TRANSPORT_ENV} is ${OASIS_MAIL_TRANSPORT_ON} but ${OASIS_MAIL_TOKEN_ENV} is not set`,
+      missing: [OASIS_MAIL_TOKEN_ENV],
+    };
+  }
   return { ready: true, fromAddress };
 }
 

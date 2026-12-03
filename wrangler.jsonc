@@ -19,7 +19,8 @@
   },
   "services": [
     { "binding": "WORKER_SELF_REFERENCE", "service": "oasis-command-center" },
-    { "binding": "SEO_MEASURE", "service": "oasis-seo-measure" }
+    { "binding": "SEO_MEASURE", "service": "oasis-seo-measure" },
+    { "binding": "OASIS_MAIL", "service": "oasis-mail" }
   ],
   "send_email": [
     { "name": "EMAIL", "allowed_sender_addresses": ["support@oasisai.work", "conaugh@oasisai.work"] }

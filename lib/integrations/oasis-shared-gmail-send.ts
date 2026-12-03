@@ -40,6 +40,15 @@
  * reply: support@ is read by a person and nothing there records an opt-out.
  * Sales mail (the default) never reads the support credential and is
  * unchanged.
+ *
+ * OASIS MAIL (2026-12-03). The name says Gmail; the transport may not be. With
+ * OASIS_MAIL_TRANSPORT=oasis-mail, createSmtpTransport hands this sender's
+ * mail (the Worker's own credential for conaugh@ / support@) to OASIS Mail's
+ * /send-raw instead of smtp.gmail.com: same composed message, the
+ * Idempotency-Key from `idempotencyKey` (via the Message-ID derived from it),
+ * the Sent copy kept by OASIS Mail. An outcome it cannot confirm comes back as
+ * reason "delivery_unknown", never as a refusal, and nothing here retries it
+ * through Gmail. lib/email/oasis-mail-transport.ts has the rules.
  */
 
 import "server-only";
