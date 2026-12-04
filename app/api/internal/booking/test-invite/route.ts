@@ -15,8 +15,11 @@
  * REQUIRES OASIS_MAIL_TRANSPORT=oasis-mail (409 otherwise) and OASIS Mail's
  * token. Never the calendar provider switch: this is the check before it.
  *
- * LIMITS: the address must be @oasisai.work or @olivet.faith (422 otherwise);
- * one recipient per call; at most 5 test emails a day (429).
+ * LIMITS: the address must be @oasisai.work or @olivet.faith, or exactly one of
+ * the addresses in BOOKING_TEST_INVITE_EXTRA_RECIPIENTS (comma-separated, case
+ * ignored: e.g. the owner's own Gmail, so the test is read in a real Gmail
+ * inbox) (422 otherwise); one recipient per call; at most 5 test emails a day
+ * (429).
  *
  * BODY: {"action": "...", "to": "support@oasisai.work", "testId": "..."}
  *   request       (default) a NEW test invitation, exactly one email. With a
@@ -56,11 +59,18 @@ const TEST_INVITE_MAX_PER_DAY = 5;
 const TEST_INVITE_DOMAINS = ["oasisai.work", "olivet.faith"] as const;
 const EMAIL = /^[^\s@<>()",;:]{1,64}@([a-z0-9.-]{1,190})$/i;
 
-/** One of our own addresses (exact domain, case ignored), or null. */
+/** The exact outside addresses BOOKING_TEST_INVITE_EXTRA_RECIPIENTS allows (comma-separated, case ignored). */
+function extraTestRecipients(): Set<string> {
+  const listed = String(process.env.BOOKING_TEST_INVITE_EXTRA_RECIPIENTS ?? "").split(",").map((s) => s.trim().toLowerCase());
+  return new Set(listed.filter((s) => EMAIL.test(s)));
+}
+
+/** One of our own addresses (exact domain, case ignored) or an exact listed address, or null. */
 function testInviteRecipient(value: unknown): string | null {
   const to = String(value ?? "").trim().toLowerCase();
   const domain = EMAIL.exec(to)?.[1];
-  return domain && (TEST_INVITE_DOMAINS as readonly string[]).includes(domain) ? to : null;
+  if (!domain) return null;
+  return (TEST_INVITE_DOMAINS as readonly string[]).includes(domain) || extraTestRecipients().has(to) ? to : null;
 }
 
 async function testSendsToday(now: Date): Promise<number> {
@@ -106,7 +116,9 @@ export async function POST(req: Request): Promise<Response> {
   const action = String(auth.body.action ?? "request");
   if (!["request", "update", "cancel", "poll-replies", "status"].includes(action)) return bookingAgentRefuse(422, "invalid_payload", { field: "action" });
   const to = testInviteRecipient(auth.body.to);
-  if (action !== "poll-replies" && !to) return bookingAgentRefuse(422, "recipient_not_allowed", { detail: `only @${TEST_INVITE_DOMAINS.join(" or @")} addresses` });
+  if (action !== "poll-replies" && !to) {
+    return bookingAgentRefuse(422, "recipient_not_allowed", { detail: `only @${TEST_INVITE_DOMAINS.join(" or @")} addresses, or one listed in BOOKING_TEST_INVITE_EXTRA_RECIPIENTS` });
+  }
   const rawTestId = String(auth.body.testId ?? "").trim();
   if (rawTestId && !/^[A-Za-z0-9_-]{1,40}$/.test(rawTestId)) return bookingAgentRefuse(422, "invalid_payload", { field: "testId" });
   if (action !== "request" && action !== "poll-replies" && !rawTestId) return bookingAgentRefuse(422, "invalid_payload", { field: "testId" });
