@@ -5,7 +5,8 @@
  * service API v1 (global fetch points at it; tests/helpers/deny-network.mjs
  * refuses any real socket):
  *   - unsigned calls are refused; OASIS_MAIL_TRANSPORT must be "oasis-mail";
- *   - only @oasisai.work / @olivet.faith, exact domains;
+ *   - only @oasisai.work / @olivet.faith, exact domains, plus the exact
+ *     addresses listed in BOOKING_TEST_INVITE_EXTRA_RECIPIENTS;
  *   - exactly ONE email per request, to that address only, from conaugh@, with
  *     the Idempotency-Key of (invitation, SEQUENCE, method, recipient); the
  *     answer carries OASIS Mail's Sent uid and Message-ID;
@@ -151,13 +152,29 @@ async function main() {
   assert.equal(emails.length, 2);
   assert.match(res.body.testId ?? "", /^t[0-9a-z]+$/, "a fresh test id when none is given");
 
+  // An exact address listed in BOOKING_TEST_INVITE_EXTRA_RECIPIENTS is allowed (a real Gmail inbox); its neighbours are not.
+  process.env.BOOKING_TEST_INVITE_EXTRA_RECIPIENTS = " Tester@Gmail.com , not-an-address ";
+  for (const outsider of ["someone@gmail.com", "xtester@gmail.com", "tester@gmail.com.evil.com", "not-an-address"]) {
+    res = await call({ to: outsider });
+    assert.equal(res.status, 422, `${outsider} is not listed`);
+    assert.equal(res.body.error, "recipient_not_allowed");
+  }
+  res = await call({ to: "TESTER@gmail.com", testId: "listed" });
+  assert.equal(res.body.outcome, "sent", JSON.stringify(res.body));
+  assert.equal(emails.length, 3);
+  assert.deepEqual(emails[2].rcpt, ["tester@gmail.com"], "case ignored, exact address");
+  delete process.env.BOOKING_TEST_INVITE_EXTRA_RECIPIENTS;
+  res = await call({ to: "tester@gmail.com", testId: "listed-again" });
+  assert.equal(res.status, 422, "refused again once the setting is gone");
+  assert.equal(emails.length, 3);
+
   // Status reports the ledger.
   res = await call({ action: "status", to, testId: "first" });
   assert.equal(res.body.invitation?.sequence, 0);
   assert.deepEqual(res.body.sends?.map((s) => s.status), ["sent"]);
 
   // At most five a day.
-  for (let i = 0; i < 3; i++) assert.equal((await call({ to })).body.outcome, "sent");
+  for (let i = 0; i < 2; i++) assert.equal((await call({ to })).body.outcome, "sent");
   res = await call({ to });
   assert.equal(res.status, 429);
   assert.equal(emails.length, 5);

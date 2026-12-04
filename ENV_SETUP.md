@@ -103,7 +103,9 @@ or none, changes nothing.
 `POST /api/internal/booking/test-invite` (signed like the DM setter's routes,
 with `BOOKING_AGENT_SECRET_BEA`; `scripts/calendar-test-invite.mjs` signs for you)
 sends ONE test invitation through the real path to an `@oasisai.work` or
-`@olivet.faith` address (at most 5 emails a day), answers with the outcome and
+`@olivet.faith` address, or to an exact address listed in
+`BOOKING_TEST_INVITE_EXTRA_RECIPIENTS` (comma-separated, optional; for a test
+read in a real Gmail or Outlook inbox) (at most 5 emails a day), answers with the outcome and
 OASIS Mail's Sent uid, and can then update or cancel it, read the reply
 (`poll-replies`) and report `status`. It refuses while `OASIS_MAIL_TRANSPORT` is
 not `oasis-mail`, never needs the calendar switch, and needs migrations
